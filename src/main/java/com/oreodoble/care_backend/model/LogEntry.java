@@ -1,14 +1,13 @@
 package com.oreodoble.care_backend.model;
 
-import java.time.LocalDateTime;
-import java.util.UUID;
-
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import java.time.LocalDateTime;
+import java.util.UUID;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
@@ -18,26 +17,26 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 public class LogEntry {
 
-    @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
-    private UUID id;
+  @Id
+  @GeneratedValue(strategy = GenerationType.UUID)
+  private UUID id;
 
-    // Quién lo registra y sobre quién
-    private String caregiverName;
-    private String patientName;
+  // Quién lo registra y sobre quién
+  private String caregiverName;
+  private String patientName;
 
-    // Categorización rápida (Ej: "CONSTANTES", "MEDICACION", "ALIMENTACION", "INCIDENCIA")
-    private String category;
-    
-    // El texto final (editado por el cuidador o extraído por la IA)
-    @Column(columnDefinition = "TEXT")
-    private String notes;
+  // Categorización rápida (Ej: "CONSTANTES", "MEDICACION", "ALIMENTACION", "INCIDENCIA")
+  private String category;
 
-    // Para cumplir tu MVP: Guardar la transcripción en bruto dictada por voz
-    @Column(columnDefinition = "TEXT")
-    private String rawAudioTranscript;
+  // El texto final (editado por el cuidador o extraído por la IA)
+  @Column(columnDefinition = "TEXT")
+  private String notes;
 
-    // Trazabilidad temporal
-    private LocalDateTime recordedAt; // Cuándo ocurrió el evento (fecha del móvil)
-    private LocalDateTime syncedAt = LocalDateTime.now(); // Cuándo llegó al servidor
+  // Para cumplir tu MVP: Guardar la transcripción en bruto dictada por voz
+  @Column(columnDefinition = "TEXT")
+  private String rawAudioTranscript;
+
+  // Trazabilidad temporal
+  private LocalDateTime recordedAt; // Cuándo ocurrió el evento (fecha del móvil)
+  private LocalDateTime syncedAt = LocalDateTime.now(); // Cuándo llegó al servidor
 }
