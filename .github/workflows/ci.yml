@@ -24,5 +24,11 @@ jobs:
     - name: Verificar Formato (Spotless/Prettier)
       run: ./mvnw spotless:check
 
+    - name: Levantar Base de Datos (Docker)
+      run: docker compose up -d
+
+    - name: Compilar y Testear (Build)
+      run: ./mvnw clean verify
+
     - name: Compilar y Testear (Build)
       run: ./mvnw clean verify
