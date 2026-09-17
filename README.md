@@ -30,6 +30,6 @@ No necesitas instalar Maven, el proyecto incluye un "Wrapper" (`mvnw`) que lo de
 Para mantener el código limpio y evitar que el CI/CD de GitHub rechaze los cambios, utilizamos el estándar de Google a través de Spotless.
 
 * **Para comprobar si hay errores de formato**:
-  `./mvnw spotless:check`
+  `mvnw spotless:check`
 * **Para arreglar el formato automáticamente** (¡Ejecuta esto antes de cada commit!):
-  `./mvnw spotless:apply`
+  `mvnw spotless:apply`
