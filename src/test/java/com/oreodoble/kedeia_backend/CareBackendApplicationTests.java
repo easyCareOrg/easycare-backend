@@ -1,10 +1,10 @@
-package com.oreodoble.care_backend;
+package com.oreodoble.kedeia_backend;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 
 @SpringBootTest
-class CareBackendApplicationTests {
+class KedeiaBackendApplicationTests {
 
   @Test
   void contextLoads() {}

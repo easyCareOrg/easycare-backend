@@ -1,7 +1,7 @@
-package com.oreodoble.care_backend.controller;
+package com.oreodoble.kedeia_backend.controller;
 
-import com.oreodoble.care_backend.model.LogEntry;
-import com.oreodoble.care_backend.repository.LogEntryRepository;
+import com.oreodoble.kedeia_backend.model.LogEntry;
+import com.oreodoble.kedeia_backend.repository.LogEntryRepository;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;

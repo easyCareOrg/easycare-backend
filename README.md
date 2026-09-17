@@ -1,4 +1,4 @@
-# 🚀 Care-Backend (Orquestador de Cuidados)
+# 🚀 Kedeia-Backend (Orquestador de Cuidados)
 
 Este es el backend de nuestra plataforma de coordinación de cuidados a domicilio. Está construido con una arquitectura REST para conectar un panel web (Next.js) y una App Móvil Offline-First (React Native).
 
@@ -16,7 +16,7 @@ Tus compañeros deben instalar estas herramientas antes de empezar:
 No necesitas instalar Maven, el proyecto incluye un "Wrapper" (`mvnw`) que lo descarga automáticamente. Sigue estos pasos:
 
 1. **Clona el repositorio** y entra en la carpeta:
-   `git clone https://github.com/JBDev23/cuidados-app-backend`
+   `git clone https://github.com/JBDev23/kedeia-backend`
 2. **Levanta la base de datos** (PostgreSQL en el puerto 5440):
    `docker compose up -d`
 3. **Arranca el servidor de Spring Boot**:
@@ -30,6 +30,6 @@ No necesitas instalar Maven, el proyecto incluye un "Wrapper" (`mvnw`) que lo de
 Para mantener el código limpio y evitar que el CI/CD de GitHub rechaze los cambios, utilizamos el estándar de Google a través de Spotless.
 
 * **Para comprobar si hay errores de formato**:
-  `./mvnw spotless:check`
+  `mvnw spotless:check`
 * **Para arreglar el formato automáticamente** (¡Ejecuta esto antes de cada commit!):
-  `./mvnw spotless:apply`
+  `mvnw spotless:apply`

@@ -1,4 +1,4 @@
-package com.oreodoble.care_backend.model;
+package com.oreodoble.kedeia_backend.model;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;

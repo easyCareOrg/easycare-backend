@@ -9,11 +9,11 @@
         <relativePath/> <!-- lookup parent from repository -->
     </parent>
     <groupId>com.oreodoble</groupId>
-    <artifactId>care-backend</artifactId>
+    <artifactId>kedeia-backend</artifactId>
     <version>0.0.1-SNAPSHOT</version>
-    <name/>
-    <description/>
-    <url/>
+    <name>kedeia-backend</name>
+    <description>Backend para el proyecto Kedeia</description>
+    <url>https://github.com/JBDev23/kedeia-backend</url>
     <licenses>
         <license/>
     </licenses>
