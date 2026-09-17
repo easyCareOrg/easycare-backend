@@ -1,11 +1,11 @@
 services:
   db:
     image: postgres:17
-    container_name: care-postgres
+    container_name: kedeia-postgres
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: root
-      POSTGRES_DB: care_db
+      POSTGRES_DB: kedeia_db
     ports:
       - "5440:5432"
     volumes:
