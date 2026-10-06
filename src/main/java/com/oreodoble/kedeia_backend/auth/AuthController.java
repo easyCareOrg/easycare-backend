@@ -1,0 +1,38 @@
+package com.oreodoble.kedeia_backend.auth;
+
+import com.oreodoble.kedeia_backend.auth.dto.AuthResponse;
+import com.oreodoble.kedeia_backend.auth.dto.LoginRequest;
+import com.oreodoble.kedeia_backend.auth.dto.RegisterRequest;
+import com.oreodoble.kedeia_backend.payload.ApiResponse;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/auth")
+@RequiredArgsConstructor
+@Tag(name = "Auth", description = "Registro e inicio de sesión con JWT")
+public class AuthController {
+
+  private final AuthService authService;
+
+  @PostMapping("/register")
+  @ResponseStatus(HttpStatus.CREATED)
+  @Operation(summary = "Registrar un nuevo usuario")
+  public ApiResponse<AuthResponse> register(@Valid @RequestBody RegisterRequest request) {
+    return ApiResponse.created(authService.register(request));
+  }
+
+  @PostMapping("/login")
+  @Operation(summary = "Iniciar sesión y obtener un JWT")
+  public ApiResponse<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
+    return ApiResponse.ok(authService.login(request));
+  }
+}

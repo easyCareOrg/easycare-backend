@@ -1,0 +1,7 @@
+package com.oreodoble.kedeia_backend.repository;
+
+import com.oreodoble.kedeia_backend.model.Prescription;
+import java.util.UUID;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+public interface PrescriptionRepository extends JpaRepository<Prescription, UUID> {}

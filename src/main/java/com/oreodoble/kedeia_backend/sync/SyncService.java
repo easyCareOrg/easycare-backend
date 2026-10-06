@@ -1,0 +1,1015 @@
+package com.oreodoble.kedeia_backend.sync;
+
+import com.oreodoble.kedeia_backend.model.CaregiverAssignment;
+import com.oreodoble.kedeia_backend.model.DailyTask;
+import com.oreodoble.kedeia_backend.model.Elderly;
+import com.oreodoble.kedeia_backend.model.HandoverAudio;
+import com.oreodoble.kedeia_backend.model.Incident;
+import com.oreodoble.kedeia_backend.model.LogEntry;
+import com.oreodoble.kedeia_backend.model.Medication;
+import com.oreodoble.kedeia_backend.model.MedicationLog;
+import com.oreodoble.kedeia_backend.model.Prescription;
+import com.oreodoble.kedeia_backend.model.Routine;
+import com.oreodoble.kedeia_backend.model.User;
+import com.oreodoble.kedeia_backend.model.VitalSign;
+import com.oreodoble.kedeia_backend.model.enums.AssignmentStatus;
+import com.oreodoble.kedeia_backend.model.enums.IncidentSeverity;
+import com.oreodoble.kedeia_backend.model.enums.IncidentType;
+import com.oreodoble.kedeia_backend.model.enums.MedicationFormat;
+import com.oreodoble.kedeia_backend.model.enums.MedicationLogStatus;
+import com.oreodoble.kedeia_backend.model.enums.Role;
+import com.oreodoble.kedeia_backend.model.enums.RoutineRecurrence;
+import com.oreodoble.kedeia_backend.model.enums.TaskStatus;
+import com.oreodoble.kedeia_backend.model.enums.VitalSignType;
+import com.oreodoble.kedeia_backend.security.UserPrincipal;
+import com.oreodoble.kedeia_backend.sync.dto.PullResponse;
+import com.oreodoble.kedeia_backend.sync.dto.PushRequest;
+import com.oreodoble.kedeia_backend.sync.dto.TableChanges;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.Query;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@RequiredArgsConstructor
+public class SyncService {
+
+  private static final List<String> TABLE_ORDER =
+      List.of(
+          "users",
+          "elderlies",
+          "caregiver_assignments",
+          "medications",
+          "prescriptions",
+          "routines",
+          "daily_tasks",
+          "medication_logs",
+          "incidents",
+          "vital_signs",
+          "handover_audios",
+          "log_entries");
+
+  private final EntityManager entityManager;
+
+  @Transactional(readOnly = true)
+  public PullResponse pull(UserPrincipal principal, Long lastPulledAt) {
+    long now = LocalDateTime.now(ZoneOffset.UTC).toInstant(ZoneOffset.UTC).toEpochMilli();
+    LocalDateTime since = SyncTimestamps.fromEpochMillis(lastPulledAt);
+    SyncScope scope = resolveScope(principal.getId());
+
+    Map<String, TableChanges> changes = new LinkedHashMap<>();
+    for (String table : TABLE_ORDER) {
+      changes.put(table, pullTable(table, since, scope));
+    }
+
+    return new PullResponse(changes, now);
+  }
+
+  @Transactional
+  public void push(UserPrincipal principal, PushRequest request) {
+    if (request.getChanges() == null || request.getChanges().isEmpty()) {
+      return;
+    }
+
+    for (String table : TABLE_ORDER) {
+      TableChanges tableChanges = request.getChanges().get(table);
+      if (tableChanges == null) {
+        continue;
+      }
+
+      applyCreatesAndUpdates(table, tableChanges.getCreated());
+      applyCreatesAndUpdates(table, tableChanges.getUpdated());
+      applyDeletes(table, tableChanges.getDeleted());
+    }
+  }
+
+  private SyncScope resolveScope(UUID userId) {
+    Set<UUID> elderlyIds = new HashSet<>();
+    Set<UUID> userIds = new HashSet<>();
+    userIds.add(userId);
+
+    @SuppressWarnings("unchecked")
+    List<Object> assignmentElderlyIds =
+        entityManager
+            .createNativeQuery(
+                """
+                SELECT elderly_id FROM caregiver_assignments
+                WHERE caregiver_id = :userId
+                  AND status = 'ACTIVE'
+                  AND deleted_at IS NULL
+                """)
+            .setParameter("userId", userId)
+            .getResultList();
+
+    for (Object id : assignmentElderlyIds) {
+      elderlyIds.add(SyncTimestamps.parseUuid(id));
+    }
+
+    @SuppressWarnings("unchecked")
+    List<Object> coordinatedElderlyIds =
+        entityManager
+            .createNativeQuery(
+                """
+                SELECT id FROM elderlies
+                WHERE family_coordinator_id = :userId
+                  AND deleted_at IS NULL
+                """)
+            .setParameter("userId", userId)
+            .getResultList();
+
+    for (Object id : coordinatedElderlyIds) {
+      elderlyIds.add(SyncTimestamps.parseUuid(id));
+    }
+
+    if (!elderlyIds.isEmpty()) {
+      @SuppressWarnings("unchecked")
+      List<Object> relatedUsers =
+          entityManager
+              .createNativeQuery(
+                  """
+                  SELECT family_coordinator_id FROM elderlies
+                  WHERE id IN (:elderlyIds)
+                  UNION
+                  SELECT caregiver_id FROM caregiver_assignments
+                  WHERE elderly_id IN (:elderlyIds)
+                  """)
+              .setParameter("elderlyIds", elderlyIds)
+              .getResultList();
+
+      for (Object id : relatedUsers) {
+        if (id != null) {
+          userIds.add(SyncTimestamps.parseUuid(id));
+        }
+      }
+    }
+
+    return new SyncScope(elderlyIds, userIds);
+  }
+
+  private TableChanges pullTable(String table, LocalDateTime since, SyncScope scope) {
+    List<Map<String, Object>> rows = fetchRows(table, since, scope);
+    TableChanges changes = TableChanges.empty();
+
+    for (Map<String, Object> row : rows) {
+      Object deletedAt = row.get("deleted_at");
+      String id = SyncTimestamps.uuidToString(row.get("id"));
+
+      if (deletedAt != null) {
+        if (since != null) {
+          changes.getDeleted().add(id);
+        }
+        continue;
+      }
+
+      Map<String, Object> record = toWatermelonRecord(table, row);
+      Long createdAt = SyncTimestamps.toEpochMillisOrNull(row.get("created_at"));
+      boolean isCreate =
+          since == null || createdAt == null || createdAt > SyncTimestamps.toEpochMillis(since);
+
+      if (isCreate) {
+        changes.getCreated().add(record);
+      } else {
+        changes.getUpdated().add(record);
+      }
+    }
+
+    return changes;
+  }
+
+  @SuppressWarnings("unchecked")
+  private List<Map<String, Object>> fetchRows(String table, LocalDateTime since, SyncScope scope) {
+    String sql =
+        switch (table) {
+          case "users" ->
+              """
+              SELECT id, first_name, last_name, email, role, created_at, updated_at, deleted_at
+              FROM users
+              WHERE id IN (:userIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "elderlies" ->
+              """
+              SELECT id, family_coordinator_id, first_name, last_name, birth_date, blood_type,
+                     allergies, created_at, updated_at, deleted_at
+              FROM elderlies
+              WHERE id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "caregiver_assignments" ->
+              """
+              SELECT id, elderly_id, caregiver_id, status, created_at, updated_at, deleted_at
+              FROM caregiver_assignments
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "medications" ->
+              """
+              SELECT id, name, active_ingredient, format, created_at, updated_at, deleted_at
+              FROM medications
+              WHERE CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp)
+              """;
+          case "prescriptions" ->
+              """
+              SELECT id, elderly_id, medication_id, dosage, frequency_hours, start_date, end_date,
+                     instructions, created_at, updated_at, deleted_at
+              FROM prescriptions
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "routines" ->
+              """
+              SELECT id, elderly_id, title, description, recurrence, scheduled_time,
+                     created_at, updated_at, deleted_at
+              FROM routines
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "daily_tasks" ->
+              """
+              SELECT id, elderly_id, routine_id, caregiver_id, scheduled_date, status,
+                     completed_at, notes, created_at, updated_at, deleted_at
+              FROM daily_tasks
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "medication_logs" ->
+              """
+              SELECT ml.id, ml.prescription_id, ml.caregiver_id, ml.scheduled_time, ml.administered_at,
+                     ml.status, ml.exception_reason, ml.created_at, ml.updated_at, ml.deleted_at
+              FROM medication_logs ml
+              INNER JOIN prescriptions p ON p.id = ml.prescription_id
+              WHERE p.elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR ml.updated_at > CAST(:since AS timestamp))
+              """;
+          case "incidents" ->
+              """
+              SELECT id, elderly_id, caregiver_id, severity, type, description, occurred_at,
+                     requires_medical_attention, created_at, updated_at, deleted_at
+              FROM incidents
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "vital_signs" ->
+              """
+              SELECT id, elderly_id, caregiver_id, type, value_primary, value_secondary, unit,
+                     measured_at, created_at, updated_at, deleted_at
+              FROM vital_signs
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "handover_audios" ->
+              """
+              SELECT id, elderly_id, caregiver_id, audio_url, transcription_text, extracted_tags,
+                     recorded_at, created_at, updated_at, deleted_at
+              FROM handover_audios
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "log_entries" ->
+              """
+              SELECT id, elderly_id, caregiver_id, category, notes, raw_audio_transcript, recorded_at,
+                     created_at, updated_at, deleted_at
+              FROM log_entries
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          default -> throw new IllegalArgumentException("Unknown sync table: " + table);
+        };
+
+    if (!"medications".equals(table) && !"users".equals(table) && scope.elderlyIds().isEmpty()) {
+      return List.of();
+    }
+    if ("users".equals(table) && scope.userIds().isEmpty()) {
+      return List.of();
+    }
+
+    Query query = entityManager.createNativeQuery(sql);
+    query.setParameter("since", since);
+
+    if ("users".equals(table)) {
+      query.setParameter("userIds", scope.userIds());
+    } else if (!"medications".equals(table)) {
+      query.setParameter("elderlyIds", scope.elderlyIds());
+    }
+
+    List<Object[]> results = query.getResultList();
+    List<String> columns = columnsFor(table);
+    List<Map<String, Object>> rows = new ArrayList<>();
+
+    for (Object[] result : results) {
+      Map<String, Object> row = new HashMap<>();
+      for (int i = 0; i < columns.size(); i++) {
+        row.put(columns.get(i), result[i]);
+      }
+      rows.add(row);
+    }
+
+    return rows;
+  }
+
+  private List<String> columnsFor(String table) {
+    return switch (table) {
+      case "users" ->
+          List.of(
+              "id",
+              "first_name",
+              "last_name",
+              "email",
+              "role",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "elderlies" ->
+          List.of(
+              "id",
+              "family_coordinator_id",
+              "first_name",
+              "last_name",
+              "birth_date",
+              "blood_type",
+              "allergies",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "caregiver_assignments" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "caregiver_id",
+              "status",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "medications" ->
+          List.of(
+              "id",
+              "name",
+              "active_ingredient",
+              "format",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "prescriptions" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "medication_id",
+              "dosage",
+              "frequency_hours",
+              "start_date",
+              "end_date",
+              "instructions",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "routines" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "title",
+              "description",
+              "recurrence",
+              "scheduled_time",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "daily_tasks" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "routine_id",
+              "caregiver_id",
+              "scheduled_date",
+              "status",
+              "completed_at",
+              "notes",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "medication_logs" ->
+          List.of(
+              "id",
+              "prescription_id",
+              "caregiver_id",
+              "scheduled_time",
+              "administered_at",
+              "status",
+              "exception_reason",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "incidents" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "caregiver_id",
+              "severity",
+              "type",
+              "description",
+              "occurred_at",
+              "requires_medical_attention",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "vital_signs" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "caregiver_id",
+              "type",
+              "value_primary",
+              "value_secondary",
+              "unit",
+              "measured_at",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "handover_audios" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "caregiver_id",
+              "audio_url",
+              "transcription_text",
+              "extracted_tags",
+              "recorded_at",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "log_entries" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "caregiver_id",
+              "category",
+              "notes",
+              "raw_audio_transcript",
+              "recorded_at",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      default -> List.of();
+    };
+  }
+
+  private Map<String, Object> toWatermelonRecord(String table, Map<String, Object> row) {
+    Map<String, Object> record = new LinkedHashMap<>();
+    record.put("id", SyncTimestamps.uuidToString(row.get("id")));
+    record.put("created_at", SyncTimestamps.toEpochMillisOrNull(row.get("created_at")));
+    record.put("updated_at", SyncTimestamps.toEpochMillisOrNull(row.get("updated_at")));
+
+    switch (table) {
+      case "users" -> {
+        record.put("first_name", row.get("first_name"));
+        record.put("last_name", row.get("last_name"));
+        record.put("email", row.get("email"));
+        record.put("role", row.get("role"));
+      }
+      case "elderlies" -> {
+        record.put(
+            "family_coordinator_id", SyncTimestamps.uuidToString(row.get("family_coordinator_id")));
+        record.put("first_name", row.get("first_name"));
+        record.put("last_name", row.get("last_name"));
+        record.put("birth_date", SyncTimestamps.toIsoDate(row.get("birth_date")));
+        record.put("blood_type", row.get("blood_type"));
+        record.put("allergies", row.get("allergies"));
+      }
+      case "caregiver_assignments" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("status", row.get("status"));
+      }
+      case "medications" -> {
+        record.put("name", row.get("name"));
+        record.put("active_ingredient", row.get("active_ingredient"));
+        record.put("format", row.get("format"));
+      }
+      case "prescriptions" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("medication_id", SyncTimestamps.uuidToString(row.get("medication_id")));
+        record.put("dosage", row.get("dosage"));
+        record.put("frequency_hours", row.get("frequency_hours"));
+        record.put("start_date", SyncTimestamps.toIsoDate(row.get("start_date")));
+        record.put("end_date", SyncTimestamps.toIsoDate(row.get("end_date")));
+        record.put("instructions", row.get("instructions"));
+      }
+      case "routines" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("title", row.get("title"));
+        record.put("description", row.get("description"));
+        record.put("recurrence", row.get("recurrence"));
+        record.put("scheduled_time", SyncTimestamps.toIsoTime(row.get("scheduled_time")));
+      }
+      case "daily_tasks" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("routine_id", SyncTimestamps.uuidToString(row.get("routine_id")));
+        record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("scheduled_date", SyncTimestamps.toIsoDate(row.get("scheduled_date")));
+        record.put("status", row.get("status"));
+        record.put("completed_at", SyncTimestamps.toEpochMillisOrNull(row.get("completed_at")));
+        record.put("notes", row.get("notes"));
+      }
+      case "medication_logs" -> {
+        record.put("prescription_id", SyncTimestamps.uuidToString(row.get("prescription_id")));
+        record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("scheduled_time", SyncTimestamps.toEpochMillisOrNull(row.get("scheduled_time")));
+        record.put(
+            "administered_at", SyncTimestamps.toEpochMillisOrNull(row.get("administered_at")));
+        record.put("status", row.get("status"));
+        record.put("exception_reason", row.get("exception_reason"));
+      }
+      case "incidents" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("severity", row.get("severity"));
+        record.put("type", row.get("type"));
+        record.put("description", row.get("description"));
+        record.put("occurred_at", SyncTimestamps.toEpochMillisOrNull(row.get("occurred_at")));
+        record.put("requires_medical_attention", row.get("requires_medical_attention"));
+      }
+      case "vital_signs" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("type", row.get("type"));
+        record.put("value_primary", row.get("value_primary"));
+        record.put("value_secondary", row.get("value_secondary"));
+        record.put("unit", row.get("unit"));
+        record.put("measured_at", SyncTimestamps.toEpochMillisOrNull(row.get("measured_at")));
+      }
+      case "handover_audios" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("audio_url", row.get("audio_url"));
+        record.put("transcription_text", row.get("transcription_text"));
+        record.put("extracted_tags", row.get("extracted_tags"));
+        record.put("recorded_at", SyncTimestamps.toEpochMillisOrNull(row.get("recorded_at")));
+      }
+      case "log_entries" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("category", row.get("category"));
+        record.put("notes", row.get("notes"));
+        record.put("raw_audio_transcript", row.get("raw_audio_transcript"));
+        record.put("recorded_at", SyncTimestamps.toEpochMillisOrNull(row.get("recorded_at")));
+      }
+      default -> {}
+    }
+
+    return record;
+  }
+
+  private void applyCreatesAndUpdates(String table, List<Map<String, Object>> records) {
+    if (records == null || records.isEmpty()) {
+      return;
+    }
+
+    for (Map<String, Object> record : records) {
+      upsertRecord(table, record);
+    }
+  }
+
+  private void applyDeletes(String table, List<String> deletedIds) {
+    if (deletedIds == null || deletedIds.isEmpty()) {
+      return;
+    }
+
+    for (String id : deletedIds) {
+      softDelete(table, SyncTimestamps.parseUuid(id));
+    }
+  }
+
+  private void softDelete(String table, UUID id) {
+    if (id == null) {
+      return;
+    }
+
+    entityManager
+        .createNativeQuery(
+            "UPDATE "
+                + table
+                + " SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = :id AND deleted_at IS NULL")
+        .setParameter("id", id)
+        .executeUpdate();
+  }
+
+  private void upsertRecord(String table, Map<String, Object> record) {
+    UUID id = SyncTimestamps.parseUuid(record.get("id"));
+    if (id == null) {
+      return;
+    }
+
+    LocalDateTime clientUpdatedAt = SyncTimestamps.parseDateTimeMillis(record.get("updated_at"));
+
+    switch (table) {
+      case "users" -> upsertUser(id, record, clientUpdatedAt);
+      case "elderlies" -> upsertElderly(id, record, clientUpdatedAt);
+      case "caregiver_assignments" -> upsertAssignment(id, record, clientUpdatedAt);
+      case "medications" -> upsertMedication(id, record, clientUpdatedAt);
+      case "prescriptions" -> upsertPrescription(id, record, clientUpdatedAt);
+      case "routines" -> upsertRoutine(id, record, clientUpdatedAt);
+      case "daily_tasks" -> upsertDailyTask(id, record, clientUpdatedAt);
+      case "medication_logs" -> upsertMedicationLog(id, record, clientUpdatedAt);
+      case "incidents" -> upsertIncident(id, record, clientUpdatedAt);
+      case "vital_signs" -> upsertVitalSign(id, record, clientUpdatedAt);
+      case "handover_audios" -> upsertHandoverAudio(id, record, clientUpdatedAt);
+      case "log_entries" -> upsertLogEntry(id, record, clientUpdatedAt);
+      default -> {}
+    }
+  }
+
+  private boolean shouldSkip(LocalDateTime serverUpdatedAt, LocalDateTime clientUpdatedAt) {
+    if (serverUpdatedAt == null || clientUpdatedAt == null) {
+      return false;
+    }
+    return !clientUpdatedAt.isAfter(serverUpdatedAt);
+  }
+
+  private void upsertUser(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+    User existing = entityManager.find(User.class, id);
+    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
+      return;
+    }
+
+    User user = existing != null ? existing : new User();
+    if (existing == null) {
+      user.setId(id);
+      // Password is never synced; placeholder for client-created edge cases.
+      user.setPasswordHash(
+          record.containsKey("password_hash")
+              ? String.valueOf(record.get("password_hash"))
+              : "synced-without-password");
+    }
+
+    user.setFirstName(asString(record.get("first_name")));
+    user.setLastName(asString(record.get("last_name")));
+    user.setEmail(asString(record.get("email")));
+    if (record.get("role") != null) {
+      user.setRole(Role.valueOf(record.get("role").toString()));
+    }
+    user.setDeletedAt(null);
+    if (clientUpdatedAt != null) {
+      user.setUpdatedAt(clientUpdatedAt);
+    }
+    if (existing == null) {
+      LocalDateTime createdAt = SyncTimestamps.parseDateTimeMillis(record.get("created_at"));
+      if (createdAt != null) {
+        user.setCreatedAt(createdAt);
+      }
+      entityManager.persist(user);
+    }
+  }
+
+  private void upsertElderly(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+    Elderly existing = entityManager.find(Elderly.class, id);
+    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
+      return;
+    }
+
+    Elderly elderly = existing != null ? existing : new Elderly();
+    if (existing == null) {
+      elderly.setId(id);
+    }
+
+    UUID coordinatorId = SyncTimestamps.parseUuid(record.get("family_coordinator_id"));
+    elderly.setFamilyCoordinator(entityManager.getReference(User.class, coordinatorId));
+    elderly.setFirstName(asString(record.get("first_name")));
+    elderly.setLastName(asString(record.get("last_name")));
+    elderly.setBirthDate(SyncTimestamps.parseDate(record.get("birth_date")));
+    elderly.setBloodType(asString(record.get("blood_type")));
+    elderly.setAllergies(asString(record.get("allergies")));
+    elderly.setDeletedAt(null);
+    applyTimestamps(elderly, record, clientUpdatedAt, existing == null);
+    if (existing == null) {
+      entityManager.persist(elderly);
+    }
+  }
+
+  private void upsertAssignment(
+      UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+    CaregiverAssignment existing = entityManager.find(CaregiverAssignment.class, id);
+    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
+      return;
+    }
+
+    CaregiverAssignment assignment = existing != null ? existing : new CaregiverAssignment();
+    if (existing == null) {
+      assignment.setId(id);
+    }
+
+    assignment.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    assignment.setCaregiver(
+        entityManager.getReference(
+            User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
+    assignment.setStatus(AssignmentStatus.valueOf(record.get("status").toString()));
+    assignment.setDeletedAt(null);
+    applyTimestamps(assignment, record, clientUpdatedAt, existing == null);
+    if (existing == null) {
+      entityManager.persist(assignment);
+    }
+  }
+
+  private void upsertMedication(
+      UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+    Medication existing = entityManager.find(Medication.class, id);
+    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
+      return;
+    }
+
+    Medication medication = existing != null ? existing : new Medication();
+    if (existing == null) {
+      medication.setId(id);
+    }
+
+    medication.setName(asString(record.get("name")));
+    medication.setActiveIngredient(asString(record.get("active_ingredient")));
+    medication.setFormat(MedicationFormat.valueOf(record.get("format").toString()));
+    medication.setDeletedAt(null);
+    applyTimestamps(medication, record, clientUpdatedAt, existing == null);
+    if (existing == null) {
+      entityManager.persist(medication);
+    }
+  }
+
+  private void upsertPrescription(
+      UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+    Prescription existing = entityManager.find(Prescription.class, id);
+    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
+      return;
+    }
+
+    Prescription prescription = existing != null ? existing : new Prescription();
+    if (existing == null) {
+      prescription.setId(id);
+    }
+
+    prescription.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    prescription.setMedication(
+        entityManager.getReference(
+            Medication.class, SyncTimestamps.parseUuid(record.get("medication_id"))));
+    prescription.setDosage(asString(record.get("dosage")));
+    if (record.get("frequency_hours") != null) {
+      prescription.setFrequencyHours(((Number) record.get("frequency_hours")).intValue());
+    }
+    prescription.setStartDate(SyncTimestamps.parseDate(record.get("start_date")));
+    prescription.setEndDate(SyncTimestamps.parseDate(record.get("end_date")));
+    prescription.setInstructions(asString(record.get("instructions")));
+    prescription.setDeletedAt(null);
+    applyTimestamps(prescription, record, clientUpdatedAt, existing == null);
+    if (existing == null) {
+      entityManager.persist(prescription);
+    }
+  }
+
+  private void upsertRoutine(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+    Routine existing = entityManager.find(Routine.class, id);
+    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
+      return;
+    }
+
+    Routine routine = existing != null ? existing : new Routine();
+    if (existing == null) {
+      routine.setId(id);
+    }
+
+    routine.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    routine.setTitle(asString(record.get("title")));
+    routine.setDescription(asString(record.get("description")));
+    routine.setRecurrence(RoutineRecurrence.valueOf(record.get("recurrence").toString()));
+    routine.setScheduledTime(SyncTimestamps.parseTime(record.get("scheduled_time")));
+    routine.setDeletedAt(null);
+    applyTimestamps(routine, record, clientUpdatedAt, existing == null);
+    if (existing == null) {
+      entityManager.persist(routine);
+    }
+  }
+
+  private void upsertDailyTask(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+    DailyTask existing = entityManager.find(DailyTask.class, id);
+    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
+      return;
+    }
+
+    DailyTask task = existing != null ? existing : new DailyTask();
+    if (existing == null) {
+      task.setId(id);
+    }
+
+    task.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    UUID routineId = SyncTimestamps.parseUuid(record.get("routine_id"));
+    task.setRoutine(
+        routineId != null ? entityManager.getReference(Routine.class, routineId) : null);
+    UUID caregiverId = SyncTimestamps.parseUuid(record.get("caregiver_id"));
+    task.setCaregiver(
+        caregiverId != null ? entityManager.getReference(User.class, caregiverId) : null);
+    task.setScheduledDate(SyncTimestamps.parseDate(record.get("scheduled_date")));
+    task.setStatus(TaskStatus.valueOf(record.get("status").toString()));
+    task.setCompletedAt(SyncTimestamps.parseDateTimeMillis(record.get("completed_at")));
+    task.setNotes(asString(record.get("notes")));
+    task.setDeletedAt(null);
+    applyTimestamps(task, record, clientUpdatedAt, existing == null);
+    if (existing == null) {
+      entityManager.persist(task);
+    }
+  }
+
+  private void upsertMedicationLog(
+      UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+    MedicationLog existing = entityManager.find(MedicationLog.class, id);
+    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
+      return;
+    }
+
+    MedicationLog log = existing != null ? existing : new MedicationLog();
+    if (existing == null) {
+      log.setId(id);
+    }
+
+    log.setPrescription(
+        entityManager.getReference(
+            Prescription.class, SyncTimestamps.parseUuid(record.get("prescription_id"))));
+    log.setCaregiver(
+        entityManager.getReference(
+            User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
+    log.setScheduledTime(SyncTimestamps.parseDateTimeMillis(record.get("scheduled_time")));
+    log.setAdministeredAt(SyncTimestamps.parseDateTimeMillis(record.get("administered_at")));
+    log.setStatus(MedicationLogStatus.valueOf(record.get("status").toString()));
+    log.setExceptionReason(asString(record.get("exception_reason")));
+    log.setDeletedAt(null);
+    applyTimestamps(log, record, clientUpdatedAt, existing == null);
+    if (existing == null) {
+      entityManager.persist(log);
+    }
+  }
+
+  private void upsertIncident(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+    Incident existing = entityManager.find(Incident.class, id);
+    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
+      return;
+    }
+
+    Incident incident = existing != null ? existing : new Incident();
+    if (existing == null) {
+      incident.setId(id);
+    }
+
+    incident.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    incident.setCaregiver(
+        entityManager.getReference(
+            User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
+    incident.setSeverity(IncidentSeverity.valueOf(record.get("severity").toString()));
+    incident.setType(IncidentType.valueOf(record.get("type").toString()));
+    incident.setDescription(asString(record.get("description")));
+    incident.setOccurredAt(SyncTimestamps.parseDateTimeMillis(record.get("occurred_at")));
+    incident.setRequiresMedicalAttention(asBoolean(record.get("requires_medical_attention")));
+    incident.setDeletedAt(null);
+    applyTimestamps(incident, record, clientUpdatedAt, existing == null);
+    if (existing == null) {
+      entityManager.persist(incident);
+    }
+  }
+
+  private void upsertVitalSign(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+    VitalSign existing = entityManager.find(VitalSign.class, id);
+    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
+      return;
+    }
+
+    VitalSign vitalSign = existing != null ? existing : new VitalSign();
+    if (existing == null) {
+      vitalSign.setId(id);
+    }
+
+    vitalSign.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    vitalSign.setCaregiver(
+        entityManager.getReference(
+            User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
+    vitalSign.setType(VitalSignType.valueOf(record.get("type").toString()));
+    if (record.get("value_primary") != null) {
+      vitalSign.setValuePrimary(((Number) record.get("value_primary")).floatValue());
+    }
+    if (record.get("value_secondary") != null) {
+      vitalSign.setValueSecondary(((Number) record.get("value_secondary")).floatValue());
+    } else {
+      vitalSign.setValueSecondary(null);
+    }
+    vitalSign.setUnit(asString(record.get("unit")));
+    vitalSign.setMeasuredAt(SyncTimestamps.parseDateTimeMillis(record.get("measured_at")));
+    vitalSign.setDeletedAt(null);
+    applyTimestamps(vitalSign, record, clientUpdatedAt, existing == null);
+    if (existing == null) {
+      entityManager.persist(vitalSign);
+    }
+  }
+
+  private void upsertHandoverAudio(
+      UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+    HandoverAudio existing = entityManager.find(HandoverAudio.class, id);
+    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
+      return;
+    }
+
+    HandoverAudio audio = existing != null ? existing : new HandoverAudio();
+    if (existing == null) {
+      audio.setId(id);
+    }
+
+    audio.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    audio.setCaregiver(
+        entityManager.getReference(
+            User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
+    audio.setAudioUrl(asString(record.get("audio_url")));
+    audio.setTranscriptionText(asString(record.get("transcription_text")));
+    audio.setExtractedTags(asString(record.get("extracted_tags")));
+    audio.setRecordedAt(SyncTimestamps.parseDateTimeMillis(record.get("recorded_at")));
+    audio.setDeletedAt(null);
+    applyTimestamps(audio, record, clientUpdatedAt, existing == null);
+    if (existing == null) {
+      entityManager.persist(audio);
+    }
+  }
+
+  private void upsertLogEntry(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+    LogEntry existing = entityManager.find(LogEntry.class, id);
+    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
+      return;
+    }
+
+    LogEntry entry = existing != null ? existing : new LogEntry();
+    if (existing == null) {
+      entry.setId(id);
+    }
+
+    entry.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    entry.setCaregiver(
+        entityManager.getReference(
+            User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
+    entry.setCategory(asString(record.get("category")));
+    entry.setNotes(asString(record.get("notes")));
+    entry.setRawAudioTranscript(asString(record.get("raw_audio_transcript")));
+    entry.setRecordedAt(SyncTimestamps.parseDateTimeMillis(record.get("recorded_at")));
+    entry.setDeletedAt(null);
+    applyTimestamps(entry, record, clientUpdatedAt, existing == null);
+    if (existing == null) {
+      entityManager.persist(entry);
+    }
+  }
+
+  private void applyTimestamps(
+      com.oreodoble.kedeia_backend.model.BaseEntity entity,
+      Map<String, Object> record,
+      LocalDateTime clientUpdatedAt,
+      boolean isNew) {
+    if (isNew) {
+      LocalDateTime createdAt = SyncTimestamps.parseDateTimeMillis(record.get("created_at"));
+      if (createdAt != null) {
+        entity.setCreatedAt(createdAt);
+      }
+    }
+    if (clientUpdatedAt != null) {
+      entity.setUpdatedAt(clientUpdatedAt);
+    }
+  }
+
+  private static String asString(Object value) {
+    return value == null ? null : value.toString();
+  }
+
+  private static Boolean asBoolean(Object value) {
+    if (value == null) {
+      return false;
+    }
+    if (value instanceof Boolean bool) {
+      return bool;
+    }
+    return Boolean.parseBoolean(value.toString());
+  }
+
+  private record SyncScope(Set<UUID> elderlyIds, Set<UUID> userIds) {}
+}

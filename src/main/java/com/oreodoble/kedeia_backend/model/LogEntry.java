@@ -2,41 +2,47 @@ package com.oreodoble.kedeia_backend.model;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.LocalDateTime;
-import java.util.UUID;
-import lombok.Data;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
 import lombok.NoArgsConstructor;
+import lombok.Setter;
+import org.hibernate.annotations.SQLDelete;
+import org.hibernate.annotations.SQLRestriction;
 
 @Entity
 @Table(name = "log_entries")
-@Data
+@Getter
+@Setter
 @NoArgsConstructor
-public class LogEntry {
+@AllArgsConstructor
+@Builder
+@SQLDelete(sql = "UPDATE log_entries SET deleted_at = CURRENT_TIMESTAMP WHERE id=?")
+@SQLRestriction("deleted_at IS NULL")
+public class LogEntry extends BaseEntity {
 
-  @Id
-  @GeneratedValue(strategy = GenerationType.UUID)
-  private UUID id;
+  @ManyToOne(fetch = FetchType.LAZY)
+  @JoinColumn(name = "elderly_id", nullable = false)
+  private Elderly elderly;
 
-  // Quién lo registra y sobre quién
-  private String caregiverName;
-  private String patientName;
+  @ManyToOne(fetch = FetchType.LAZY)
+  @JoinColumn(name = "caregiver_id", nullable = false)
+  private User caregiver;
 
-  // Categorización rápida (Ej: "CONSTANTES", "MEDICACION", "ALIMENTACION", "INCIDENCIA")
+  @Column(nullable = false)
   private String category;
 
-  // El texto final (editado por el cuidador o extraído por la IA)
   @Column(columnDefinition = "TEXT")
   private String notes;
 
-  // Para cumplir tu MVP: Guardar la transcripción en bruto dictada por voz
-  @Column(columnDefinition = "TEXT")
+  @Column(name = "raw_audio_transcript", columnDefinition = "TEXT")
   private String rawAudioTranscript;
 
-  // Trazabilidad temporal
-  private LocalDateTime recordedAt; // Cuándo ocurrió el evento (fecha del móvil)
-  private LocalDateTime syncedAt = LocalDateTime.now(); // Cuándo llegó al servidor
+  @Column(name = "recorded_at", nullable = false)
+  private LocalDateTime recordedAt;
 }
