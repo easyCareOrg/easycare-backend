@@ -23,7 +23,7 @@ No necesitas instalar Maven, el proyecto incluye un "Wrapper" (`mvnw`) que lo de
    * En Windows: `./mvnw.cmd spring-boot:run`
    * En Mac/Linux: `./mvnw spring-boot:run`
 4. **Prueba la API**: Abre tu navegador y ve a la documentación interactiva (Swagger) en:
-   [http://localhost:8081/swagger-ui/index.html](http://localhost:8081/swagger-ui/index.html)
+   [http://localhost:8090/swagger-ui/index.html](http://localhost:8090/swagger-ui/index.html)
 
 ## 🧹 Formateo de Código (Spotless)
 
