@@ -27,6 +27,7 @@ import com.oreodoble.kedeia_backend.sync.dto.PushRequest;
 import com.oreodoble.kedeia_backend.sync.dto.TableChanges;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -215,14 +216,17 @@ public class SyncService {
               """;
           case "medications" ->
               """
-              SELECT id, name, active_ingredient, format, created_at, updated_at, deleted_at
+              SELECT id, elderly_id, name, active_ingredient, format, created_at, updated_at,
+                     deleted_at
               FROM medications
-              WHERE CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp)
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
               """;
           case "prescriptions" ->
               """
-              SELECT id, elderly_id, medication_id, dosage, frequency_hours, start_date, end_date,
-                     instructions, created_at, updated_at, deleted_at
+              SELECT id, elderly_id, medication_id, dose_amount, dose_unit, frequency_hours,
+                     intake_time, start_date, end_date, instructions, created_at, updated_at,
+                     deleted_at
               FROM prescriptions
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
@@ -287,7 +291,7 @@ public class SyncService {
           default -> throw new IllegalArgumentException("Unknown sync table: " + table);
         };
 
-    if (!"medications".equals(table) && !"users".equals(table) && scope.elderlyIds().isEmpty()) {
+    if (!"users".equals(table) && scope.elderlyIds().isEmpty()) {
       return List.of();
     }
     if ("users".equals(table) && scope.userIds().isEmpty()) {
@@ -299,7 +303,7 @@ public class SyncService {
 
     if ("users".equals(table)) {
       query.setParameter("userIds", scope.userIds());
-    } else if (!"medications".equals(table)) {
+    } else {
       query.setParameter("elderlyIds", scope.elderlyIds());
     }
 
@@ -354,6 +358,7 @@ public class SyncService {
       case "medications" ->
           List.of(
               "id",
+              "elderly_id",
               "name",
               "active_ingredient",
               "format",
@@ -365,8 +370,10 @@ public class SyncService {
               "id",
               "elderly_id",
               "medication_id",
-              "dosage",
+              "dose_amount",
+              "dose_unit",
               "frequency_hours",
+              "intake_time",
               "start_date",
               "end_date",
               "instructions",
@@ -491,6 +498,7 @@ public class SyncService {
         record.put("status", row.get("status"));
       }
       case "medications" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
         record.put("name", row.get("name"));
         record.put("active_ingredient", row.get("active_ingredient"));
         record.put("format", row.get("format"));
@@ -498,8 +506,10 @@ public class SyncService {
       case "prescriptions" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
         record.put("medication_id", SyncTimestamps.uuidToString(row.get("medication_id")));
-        record.put("dosage", row.get("dosage"));
+        record.put("dose_amount", row.get("dose_amount"));
+        record.put("dose_unit", row.get("dose_unit"));
         record.put("frequency_hours", row.get("frequency_hours"));
+        record.put("intake_time", SyncTimestamps.toIsoTime(row.get("intake_time")));
         record.put("start_date", SyncTimestamps.toIsoDate(row.get("start_date")));
         record.put("end_date", SyncTimestamps.toIsoDate(row.get("end_date")));
         record.put("instructions", row.get("instructions"));
@@ -733,6 +743,9 @@ public class SyncService {
       medication.setId(id);
     }
 
+    medication.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
     medication.setName(asString(record.get("name")));
     medication.setActiveIngredient(asString(record.get("active_ingredient")));
     medication.setFormat(MedicationFormat.valueOf(record.get("format").toString()));
@@ -761,10 +774,10 @@ public class SyncService {
     prescription.setMedication(
         entityManager.getReference(
             Medication.class, SyncTimestamps.parseUuid(record.get("medication_id"))));
-    prescription.setDosage(asString(record.get("dosage")));
-    if (record.get("frequency_hours") != null) {
-      prescription.setFrequencyHours(((Number) record.get("frequency_hours")).intValue());
-    }
+    prescription.setDoseAmount(new BigDecimal(record.get("dose_amount").toString()));
+    prescription.setDoseUnit(asString(record.get("dose_unit")));
+    prescription.setFrequencyHours(((Number) record.get("frequency_hours")).intValue());
+    prescription.setIntakeTime(SyncTimestamps.parseTime(record.get("intake_time")));
     prescription.setStartDate(SyncTimestamps.parseDate(record.get("start_date")));
     prescription.setEndDate(SyncTimestamps.parseDate(record.get("end_date")));
     prescription.setInstructions(asString(record.get("instructions")));

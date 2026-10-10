@@ -13,7 +13,9 @@ import com.oreodoble.kedeia_backend.model.enums.Role;
 import com.oreodoble.kedeia_backend.model.enums.RoutineRecurrence;
 import com.oreodoble.kedeia_backend.model.enums.TaskStatus;
 import jakarta.persistence.EntityManager;
+import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -83,6 +85,7 @@ public class DatabaseSeeder implements CommandLineRunner {
 
     Medication medication =
         Medication.builder()
+            .elderly(elderly)
             .name("Paracetamol")
             .activeIngredient("Paracetamol 500mg")
             .format(MedicationFormat.PILL)
@@ -94,8 +97,10 @@ public class DatabaseSeeder implements CommandLineRunner {
         Prescription.builder()
             .elderly(elderly)
             .medication(medication)
-            .dosage("1 pastilla")
+            .doseAmount(new BigDecimal("1"))
+            .doseUnit("pastilla")
             .frequencyHours(8)
+            .intakeTime(LocalTime.of(8, 0))
             .startDate(LocalDate.now())
             .instructions("Tomar con las comidas")
             .build();
