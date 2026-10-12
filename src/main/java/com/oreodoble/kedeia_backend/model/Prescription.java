@@ -6,7 +6,9 @@ import jakarta.persistence.FetchType;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -34,11 +36,17 @@ public class Prescription extends BaseEntity {
   @JoinColumn(name = "medication_id", nullable = false)
   private Medication medication;
 
-  @Column(nullable = false)
-  private String dosage;
+  @Column(name = "dose_amount", nullable = false, precision = 10, scale = 3)
+  private BigDecimal doseAmount;
 
-  @Column(name = "frequency_hours")
+  @Column(name = "dose_unit", nullable = false)
+  private String doseUnit;
+
+  @Column(name = "frequency_hours", nullable = false)
   private Integer frequencyHours;
+
+  @Column(name = "intake_time", nullable = false)
+  private LocalTime intakeTime;
 
   @Column(name = "start_date", nullable = false)
   private LocalDate startDate;
