@@ -1,5 +1,7 @@
 package com.oreodoble.kedeia_backend.dto.prescription;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Min;
@@ -20,10 +22,17 @@ public record CreatePrescriptionRequest(
     @NotNull @Min(1) Integer frequencyHours,
     @NotNull LocalTime intakeTime,
     @NotNull LocalDate startDate,
-    String instructions) {
+    LocalDate endDate,
+    @Size(max = 500) String instructions) {
 
   public CreatePrescriptionRequest {
     doseUnit = doseUnit == null ? null : doseUnit.trim();
     instructions = instructions == null || instructions.isBlank() ? null : instructions.trim();
+  }
+
+  @JsonIgnore
+  @AssertTrue(message = "La fecha de fin no puede ser anterior a la fecha de inicio")
+  public boolean isEndDateValid() {
+    return endDate == null || startDate == null || !endDate.isBefore(startDate);
   }
 }

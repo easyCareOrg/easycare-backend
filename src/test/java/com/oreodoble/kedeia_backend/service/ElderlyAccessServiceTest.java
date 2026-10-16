@@ -58,6 +58,26 @@ class ElderlyAccessServiceTest {
   }
 
   @Test
+  void bloqueoDevuelveElAncianoSiElCoordinadorEsSuFamilia() {
+    UUID coordinatorId = UUID.randomUUID();
+    Elderly elderly = elderlyOf(coordinatorId);
+    when(elderlyRepository.findLockedById(elderly.getId())).thenReturn(Optional.of(elderly));
+
+    assertThat(service.lockOwnedBy(elderly.getId(), coordinatorId)).isSameAs(elderly);
+  }
+
+  @Test
+  void bloqueoRespondeNotFoundSiElAncianoEsDeOtraFamilia() {
+    Elderly elderly = elderlyOf(UUID.randomUUID());
+    when(elderlyRepository.findLockedById(elderly.getId())).thenReturn(Optional.of(elderly));
+
+    assertThatThrownBy(() -> service.lockOwnedBy(elderly.getId(), UUID.randomUUID()))
+        .isInstanceOf(ResponseStatusException.class)
+        .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+        .isEqualTo(HttpStatus.NOT_FOUND);
+  }
+
+  @Test
   void accesoLecturaPermitidoAlCuidadorConAsignacionActiva() {
     UUID caregiverId = UUID.randomUUID();
     Elderly elderly = elderlyOf(UUID.randomUUID());

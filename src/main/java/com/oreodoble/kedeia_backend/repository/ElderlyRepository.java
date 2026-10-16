@@ -1,7 +1,14 @@
 package com.oreodoble.kedeia_backend.repository;
 
 import com.oreodoble.kedeia_backend.model.Elderly;
+import jakarta.persistence.LockModeType;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 
-public interface ElderlyRepository extends JpaRepository<Elderly, UUID> {}
+public interface ElderlyRepository extends JpaRepository<Elderly, UUID> {
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  Optional<Elderly> findLockedById(UUID id);
+}

@@ -29,6 +29,3 @@ jobs:
 
     - name: Compilar y Testear (Build)
       run: ./mvnw clean verify
-
-    - name: Compilar y Testear (Build)
-      run: ./mvnw clean verify
