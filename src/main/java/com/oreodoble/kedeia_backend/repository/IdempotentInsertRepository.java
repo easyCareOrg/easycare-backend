@@ -26,11 +26,7 @@ public class IdempotentInsertRepository {
   private final EntityManager entityManager;
 
   public <T extends BaseEntity> Creation<T> insertIfAbsent(
-      Class<T> type,
-      UUID id,
-      UUID elderlyId,
-      Function<T, Elderly> elderlyOf,
-      Supplier<T> factory) {
+      Class<T> type, UUID id, UUID elderlyId, Function<T, Elderly> elderlyOf, Supplier<T> factory) {
     T existing = entityManager.find(type, id);
     if (existing != null) {
       if (!elderlyOf.apply(existing).getId().equals(elderlyId)) {

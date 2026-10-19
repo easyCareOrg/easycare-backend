@@ -188,8 +188,7 @@ class MedicationApiIntegrationTest {
     assertThat(JsonPath.<List<String>>read(list, "$.data[*].id")).containsExactly(id.toString());
     assertThat(JsonPath.<String>read(list, "$.data[0].medicationName")).isEqualTo("Paracetamol");
     assertThat(JsonPath.<String>read(list, "$.data[0].medicationFormat")).isEqualTo("PILL");
-    assertThat(JsonPath.<String>read(list, "$.data[0].instructions"))
-        .isEqualTo("Tomar con comida");
+    assertThat(JsonPath.<String>read(list, "$.data[0].instructions")).isEqualTo("Tomar con comida");
     assertThat(JsonPath.<String>read(list, "$.data[0].endDate")).isEqualTo("2026-12-31");
   }
 
