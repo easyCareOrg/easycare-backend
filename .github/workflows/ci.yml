@@ -25,7 +25,7 @@ jobs:
       run: ./mvnw spotless:check
 
     - name: Levantar Base de Datos (Docker)
-      run: docker compose up -d
+      run: docker compose up -d --wait
 
     - name: Compilar y Testear (Build)
       run: ./mvnw clean verify
