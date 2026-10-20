@@ -317,8 +317,7 @@ class MedicationApiIntegrationTest {
         idParam);
     LocalDateTime updatedBefore = updatedAtOf(id);
 
-    HttpResponse<String> response =
-        delete(coordinatorToken, prescriptionsOf(elderly) + "/" + id);
+    HttpResponse<String> response = delete(coordinatorToken, prescriptionsOf(elderly) + "/" + id);
     String list = get(coordinatorToken, prescriptionsOf(elderly)).body();
 
     assertThat(response.statusCode()).isEqualTo(204);
