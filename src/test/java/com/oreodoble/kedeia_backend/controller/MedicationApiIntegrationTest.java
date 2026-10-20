@@ -17,6 +17,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -261,6 +262,109 @@ class MedicationApiIntegrationTest {
     assertThat(countById("prescriptions", endBeforeStart)).isZero();
   }
 
+  @Test
+  void editaUnaPautaYConservaElIdentificador() throws Exception {
+    UUID medicationId = createMedication();
+    UUID id = UUID.randomUUID();
+    post(
+        coordinatorToken,
+        prescriptionsOf(elderly),
+        prescription(id, medicationId, "1", "null", "\"Tomar con comida\""));
+
+    HttpResponse<String> response =
+        put(
+            coordinatorToken,
+            prescriptionsOf(elderly) + "/" + id,
+            updateBody(medicationId, "2.5", "null"));
+    String list = get(coordinatorToken, prescriptionsOf(elderly)).body();
+
+    assertThat(response.statusCode()).isEqualTo(200);
+    assertThat(JsonPath.<List<String>>read(list, "$.data[*].id")).containsExactly(id.toString());
+    assertThat(JsonPath.<Double>read(list, "$.data[0].doseAmount")).isEqualTo(2.5);
+    assertThat(JsonPath.<String>read(list, "$.data[0].instructions")).isNull();
+  }
+
+  @Test
+  void editarPautaConDatosInvalidosRespondeBadRequestSinCambiarla() throws Exception {
+    UUID medicationId = createMedication();
+    UUID id = UUID.randomUUID();
+    post(
+        coordinatorToken,
+        prescriptionsOf(elderly),
+        prescription(id, medicationId, "1", "null", "null"));
+
+    HttpResponse<String> response =
+        put(
+            coordinatorToken,
+            prescriptionsOf(elderly) + "/" + id,
+            updateBody(medicationId, "0", "null"));
+    String list = get(coordinatorToken, prescriptionsOf(elderly)).body();
+
+    assertThat(response.statusCode()).isEqualTo(400);
+    assertThat(JsonPath.<Double>read(list, "$.data[0].doseAmount")).isEqualTo(1.0);
+  }
+
+  @Test
+  void eliminarPautaEsBorradoLogicoQueActualizaUpdatedAtParaLaSincronizacion() throws Exception {
+    UUID id = UUID.randomUUID();
+    post(
+        coordinatorToken,
+        prescriptionsOf(elderly),
+        prescription(id, createMedication(), "1", "null", "null"));
+    Map<String, Object> idParam = Map.of("id", id);
+    jdbc.update(
+        "UPDATE prescriptions SET updated_at = updated_at - interval '1 hour' WHERE id = :id",
+        idParam);
+    LocalDateTime updatedBefore = updatedAtOf(id);
+
+    HttpResponse<String> response =
+        delete(coordinatorToken, prescriptionsOf(elderly) + "/" + id);
+    String list = get(coordinatorToken, prescriptionsOf(elderly)).body();
+
+    assertThat(response.statusCode()).isEqualTo(204);
+    assertThat(JsonPath.<List<String>>read(list, "$.data")).isEmpty();
+    assertThat(countById("prescriptions", id)).isEqualTo(1);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT deleted_at IS NOT NULL FROM prescriptions WHERE id = :id",
+                idParam,
+                Boolean.class))
+        .isTrue();
+    assertThat(updatedAtOf(id)).isAfter(updatedBefore);
+    assertThat(delete(coordinatorToken, prescriptionsOf(elderly) + "/" + id).statusCode())
+        .isEqualTo(404);
+  }
+
+  @Test
+  void editarOEliminarPautaDeOtraFamiliaOComoCuidadorEstaProhibido() throws Exception {
+    UUID medicationId = createMedication();
+    UUID id = UUID.randomUUID();
+    post(
+        coordinatorToken,
+        prescriptionsOf(elderly),
+        prescription(id, medicationId, "1", "null", "null"));
+    String path = prescriptionsOf(elderly) + "/" + id;
+    String body = updateBody(medicationId, "9", "null");
+
+    assertThat(put(otherCoordinatorToken, path, body).statusCode()).isEqualTo(404);
+    assertThat(delete(otherCoordinatorToken, path).statusCode()).isEqualTo(404);
+    assertThat(put(caregiverToken, path, body).statusCode()).isEqualTo(403);
+    assertThat(delete(caregiverToken, path).statusCode()).isEqualTo(403);
+    assertThat(
+            JsonPath.<List<String>>read(
+                get(coordinatorToken, prescriptionsOf(elderly)).body(), "$.data[*].id"))
+        .containsExactly(id.toString());
+  }
+
+  @Test
+  void listaSoloLosAncianosDelResponsable() throws Exception {
+    String list = get(coordinatorToken, "/api/elderlies").body();
+
+    assertThat(JsonPath.<List<String>>read(list, "$.data[*].id"))
+        .containsExactly(elderly.getId().toString());
+    assertThat(get(caregiverToken, "/api/elderlies").statusCode()).isEqualTo(403);
+  }
+
   private User createUser(Role role) {
     User user =
         userRepository.save(
@@ -320,6 +424,22 @@ class MedicationApiIntegrationTest {
         .formatted(id, medicationId, doseAmount, endDate, instructions);
   }
 
+  private static String updateBody(UUID medicationId, String doseAmount, String instructions) {
+    return """
+        {"medicationId": "%s", "doseAmount": %s, "doseUnit": "mg", "frequencyHours": 12,
+         "intakeTime": "09:00", "startDate": "2026-10-16", "endDate": null,
+         "instructions": %s}
+        """
+        .formatted(medicationId, doseAmount, instructions);
+  }
+
+  private LocalDateTime updatedAtOf(UUID prescriptionId) {
+    return jdbc.queryForObject(
+        "SELECT updated_at FROM prescriptions WHERE id = :id",
+        Map.of("id", prescriptionId),
+        LocalDateTime.class);
+  }
+
   private int countById(String table, UUID id) {
     return jdbc.queryForObject(
         "SELECT count(*) FROM " + table + " WHERE id = :id", Map.of("id", id), Integer.class);
@@ -336,6 +456,19 @@ class MedicationApiIntegrationTest {
             .POST(HttpRequest.BodyPublishers.ofString(json))
             .build(),
         HttpResponse.BodyHandlers.ofString());
+  }
+
+  private HttpResponse<String> put(String token, String path, String json) throws Exception {
+    return HTTP.send(
+        request(token, path)
+            .header("Content-Type", "application/json")
+            .PUT(HttpRequest.BodyPublishers.ofString(json))
+            .build(),
+        HttpResponse.BodyHandlers.ofString());
+  }
+
+  private HttpResponse<String> delete(String token, String path) throws Exception {
+    return HTTP.send(request(token, path).DELETE().build(), HttpResponse.BodyHandlers.ofString());
   }
 
   private HttpRequest.Builder request(String token, String path) {

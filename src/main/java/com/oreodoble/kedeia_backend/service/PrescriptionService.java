@@ -2,6 +2,7 @@ package com.oreodoble.kedeia_backend.service;
 
 import com.oreodoble.kedeia_backend.dto.prescription.CreatePrescriptionRequest;
 import com.oreodoble.kedeia_backend.dto.prescription.PrescriptionResponse;
+import com.oreodoble.kedeia_backend.dto.prescription.UpdatePrescriptionRequest;
 import com.oreodoble.kedeia_backend.mapper.PrescriptionMapper;
 import com.oreodoble.kedeia_backend.model.Elderly;
 import com.oreodoble.kedeia_backend.model.Medication;
@@ -10,6 +11,7 @@ import com.oreodoble.kedeia_backend.payload.Creation;
 import com.oreodoble.kedeia_backend.repository.IdempotentInsertRepository;
 import com.oreodoble.kedeia_backend.repository.MedicationRepository;
 import com.oreodoble.kedeia_backend.repository.PrescriptionRepository;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -57,6 +59,38 @@ public class PrescriptionService {
                     .instructions(request.instructions())
                     .build())
         .map(mapper::toResponse);
+  }
+
+  @Transactional
+  public PrescriptionResponse update(
+      UUID elderlyId, UUID coordinatorId, UUID prescriptionId, UpdatePrescriptionRequest request) {
+    elderlyAccess.lockOwnedBy(elderlyId, coordinatorId);
+    Prescription prescription = findPrescriptionOf(elderlyId, prescriptionId);
+    prescription.setMedication(findMedicationOf(elderlyId, request.medicationId()));
+    prescription.setDoseAmount(request.doseAmount());
+    prescription.setDoseUnit(request.doseUnit());
+    prescription.setFrequencyHours(request.frequencyHours());
+    prescription.setIntakeTime(request.intakeTime());
+    prescription.setStartDate(request.startDate());
+    prescription.setEndDate(request.endDate());
+    prescription.setInstructions(request.instructions());
+    return mapper.toResponse(prescription);
+  }
+
+  // No se usa repository.delete(): el @SQLDelete no actualiza updated_at y el pull de /sync
+  // no enviaría la baja a los móviles
+  @Transactional
+  public void delete(UUID elderlyId, UUID coordinatorId, UUID prescriptionId) {
+    elderlyAccess.lockOwnedBy(elderlyId, coordinatorId);
+    findPrescriptionOf(elderlyId, prescriptionId).setDeletedAt(LocalDateTime.now());
+  }
+
+  private Prescription findPrescriptionOf(UUID elderlyId, UUID prescriptionId) {
+    return repository
+        .findById(prescriptionId)
+        .filter(p -> p.getElderly().getId().equals(elderlyId))
+        .orElseThrow(
+            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Pauta no encontrada"));
   }
 
   // Un medicamento de otro adulto mayor no es válido aunque el id exista
