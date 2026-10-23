@@ -3,6 +3,7 @@ package com.oreodoble.kedeia_backend.exception;
 import com.oreodoble.kedeia_backend.payload.ApiResponse;
 import java.util.HashMap;
 import java.util.Map;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.BadCredentialsException;
@@ -32,6 +33,14 @@ public class GlobalExceptionHandler {
   public ResponseEntity<ApiResponse<Void>> handleBadCredentials(Exception ex) {
     return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
         .body(ApiResponse.error(HttpStatus.UNAUTHORIZED, "Credenciales inválidas"));
+  }
+
+  // Choque de clave o restricción en BD (p. ej. un id de cliente ya usado en otra familia):
+  // es un conflicto de datos, no un fallo del servidor
+  @ExceptionHandler(DataIntegrityViolationException.class)
+  public ResponseEntity<ApiResponse<Void>> handleDataIntegrity(DataIntegrityViolationException ex) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ApiResponse.error(HttpStatus.CONFLICT, "El registro entra en conflicto con otro"));
   }
 
   @ExceptionHandler(ResponseStatusException.class)
