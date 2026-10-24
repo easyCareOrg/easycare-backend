@@ -42,6 +42,10 @@ public class DailyTask extends BaseEntity {
   @JoinColumn(name = "caregiver_id") // nullable until executed
   private User caregiver;
 
+  /** Copy of the routine title, so the history survives if the routine is deleted. */
+  @Column(name = "title")
+  private String title;
+
   @Column(name = "scheduled_date", nullable = false)
   private LocalDate scheduledDate;
 
