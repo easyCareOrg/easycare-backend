@@ -3,52 +3,57 @@ package com.oreodoble.kedeia_backend.controller;
 import com.oreodoble.kedeia_backend.dto.log.CreateLogEntryRequest;
 import com.oreodoble.kedeia_backend.dto.log.LogEntryResponse;
 import com.oreodoble.kedeia_backend.mapper.LogEntryMapper;
+import com.oreodoble.kedeia_backend.model.Elderly;
 import com.oreodoble.kedeia_backend.model.LogEntry;
 import com.oreodoble.kedeia_backend.payload.ApiResponse;
-import com.oreodoble.kedeia_backend.repository.ElderlyRepository;
 import com.oreodoble.kedeia_backend.repository.LogEntryRepository;
 import com.oreodoble.kedeia_backend.repository.UserRepository;
+import com.oreodoble.kedeia_backend.security.UserPrincipal;
+import com.oreodoble.kedeia_backend.service.ElderlyAccessService;
 import jakarta.validation.Valid;
 import java.util.List;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 
 @RestController
-@RequestMapping("/api/logs")
+@RequestMapping("/api/elderlies/{elderlyId}/logs")
 @RequiredArgsConstructor
 public class LogEntryController {
 
   private final LogEntryRepository repository;
-  private final ElderlyRepository elderlyRepository;
   private final UserRepository userRepository;
+  private final ElderlyAccessService elderlyAccess;
   private final LogEntryMapper mapper;
 
   @GetMapping
-  public ApiResponse<List<LogEntryResponse>> getAllLogs() {
-    return ApiResponse.ok(mapper.toResponseList(repository.findAll()));
+  public ApiResponse<List<LogEntryResponse>> getLogs(
+      @PathVariable UUID elderlyId, @AuthenticationPrincipal UserPrincipal principal) {
+    elderlyAccess.findAccessibleBy(elderlyId, principal.getId());
+    return ApiResponse.ok(
+        mapper.toResponseList(repository.findAllByElderlyIdOrderByRecordedAtDesc(elderlyId)));
   }
 
   @PostMapping
   @ResponseStatus(HttpStatus.CREATED)
   public ApiResponse<LogEntryResponse> createLog(
+      @PathVariable UUID elderlyId,
+      @AuthenticationPrincipal UserPrincipal principal,
       @Valid @RequestBody CreateLogEntryRequest request) {
-    if (!elderlyRepository.existsById(request.elderlyId())) {
-      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Elderly no encontrado");
-    }
-    if (!userRepository.existsById(request.caregiverId())) {
-      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Caregiver no encontrado");
-    }
+    Elderly elderly = elderlyAccess.findAccessibleBy(elderlyId, principal.getId());
 
+    // El autor sale del token, no del cuerpo, para que nadie registre en nombre de otro
     LogEntry entity = mapper.toEntity(request);
-    entity.setElderly(elderlyRepository.getReferenceById(request.elderlyId()));
-    entity.setCaregiver(userRepository.getReferenceById(request.caregiverId()));
+    entity.setElderly(elderly);
+    entity.setCaregiver(userRepository.getReferenceById(principal.getId()));
 
     return ApiResponse.created(mapper.toResponse(repository.save(entity)));
   }
