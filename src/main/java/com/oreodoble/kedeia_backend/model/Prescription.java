@@ -54,5 +54,6 @@ public class Prescription extends BaseEntity {
   @Column(name = "end_date") // nullable for chronic
   private LocalDate endDate;
 
+  @Column(length = 500)
   private String instructions;
 }

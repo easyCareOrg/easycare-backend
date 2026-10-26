@@ -625,12 +625,12 @@ public class DatabaseSeeder implements CommandLineRunner {
 
         double roll = random.nextDouble();
         if (roll < 0.88) {
-          log.status(MedicationLogStatus.TAKEN)
+          log.status(MedicationLogStatus.ADMINISTERED)
               .administeredAt(scheduled.plusMinutes(random.nextInt(25)));
         } else if (roll < 0.95) {
-          log.status(MedicationLogStatus.MISSED).exceptionReason(pick(MISSED_REASONS));
+          log.status(MedicationLogStatus.NOT_ADMINISTERED).exceptionReason(pick(MISSED_REASONS));
         } else {
-          log.status(MedicationLogStatus.REFUSED).exceptionReason(pick(REFUSED_REASONS));
+          log.status(MedicationLogStatus.NOT_ADMINISTERED).exceptionReason(pick(REFUSED_REASONS));
         }
         save(log.build());
       }
@@ -653,7 +653,11 @@ public class DatabaseSeeder implements CommandLineRunner {
 
       LocalDateTime when = day.atTime(routine.getScheduledTime());
       DailyTask.DailyTaskBuilder task =
-          DailyTask.builder().elderly(elderly).routine(routine).scheduledDate(day);
+          DailyTask.builder()
+              .elderly(elderly)
+              .routine(routine)
+              .title(routine.getTitle())
+              .scheduledDate(day);
 
       if (when.isBefore(now)) {
         task.caregiver(pick(caregivers));
@@ -845,6 +849,7 @@ public class DatabaseSeeder implements CommandLineRunner {
       case CUSTOM -> day.getDayOfWeek() == DayOfWeek.MONDAY
           || day.getDayOfWeek() == DayOfWeek.WEDNESDAY
           || day.getDayOfWeek() == DayOfWeek.FRIDAY;
+      case MONTHLY -> day.getDayOfMonth() == (routineIndex % 28) + 1;
     };
   }
 
