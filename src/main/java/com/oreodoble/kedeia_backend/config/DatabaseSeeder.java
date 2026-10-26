@@ -4,17 +4,20 @@ import com.oreodoble.kedeia_backend.model.CaregiverAssignment;
 import com.oreodoble.kedeia_backend.model.DailyTask;
 import com.oreodoble.kedeia_backend.model.Elderly;
 import com.oreodoble.kedeia_backend.model.Medication;
+import com.oreodoble.kedeia_backend.model.MedicationLog;
 import com.oreodoble.kedeia_backend.model.Prescription;
 import com.oreodoble.kedeia_backend.model.Routine;
 import com.oreodoble.kedeia_backend.model.User;
 import com.oreodoble.kedeia_backend.model.enums.AssignmentStatus;
 import com.oreodoble.kedeia_backend.model.enums.MedicationFormat;
+import com.oreodoble.kedeia_backend.model.enums.MedicationLogStatus;
 import com.oreodoble.kedeia_backend.model.enums.Role;
 import com.oreodoble.kedeia_backend.model.enums.RoutineRecurrence;
 import com.oreodoble.kedeia_backend.model.enums.TaskStatus;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.CommandLineRunner;
@@ -106,6 +109,25 @@ public class DatabaseSeeder implements CommandLineRunner {
             .build();
 
     entityManager.persist(prescription);
+
+    LocalDate today = LocalDate.now();
+    entityManager.persist(
+        MedicationLog.builder()
+            .prescription(prescription)
+            .caregiver(caregiver)
+            .scheduledTime(LocalDateTime.of(today.minusDays(1), LocalTime.of(8, 0)))
+            .administeredAt(LocalDateTime.of(today.minusDays(1), LocalTime.of(8, 12)))
+            .status(MedicationLogStatus.ADMINISTERED)
+            .build());
+    entityManager.persist(
+        MedicationLog.builder()
+            .prescription(prescription)
+            .caregiver(caregiver)
+            .scheduledTime(LocalDateTime.of(today.minusDays(1), LocalTime.of(16, 0)))
+            .administeredAt(LocalDateTime.of(today.minusDays(1), LocalTime.of(16, 5)))
+            .status(MedicationLogStatus.NOT_ADMINISTERED)
+            .exceptionReason("El adulto mayor rechazó la toma")
+            .build());
 
     Routine routine =
         Routine.builder()
