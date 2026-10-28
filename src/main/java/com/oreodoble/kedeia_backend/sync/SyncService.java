@@ -26,11 +26,9 @@ import com.oreodoble.kedeia_backend.sync.dto.PullResponse;
 import com.oreodoble.kedeia_backend.sync.dto.PushRequest;
 import com.oreodoble.kedeia_backend.sync.dto.TableChanges;
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.Query;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -39,6 +37,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -63,6 +63,7 @@ public class SyncService {
 
   private final EntityManager entityManager;
   private final SyncPushGuard pushGuard;
+  private final NamedParameterJdbcTemplate jdbc;
 
   @Transactional(readOnly = true)
   public PullResponse pull(UserPrincipal principal, Long lastPulledAt) {
@@ -302,28 +303,25 @@ public class SyncService {
       return List.of();
     }
 
-    Query query = entityManager.createNativeQuery(sql);
-    query.setParameter("since", since);
+    // Bind LocalDateTime directly with JDBC 4.2. Hibernate's native Timestamp conversion
+    // applies jdbc.time_zone and can shift these UTC wall-clock columns a second time.
+    var parameters = new MapSqlParameterSource("since", since);
 
     if ("users".equals(table)) {
-      query.setParameter("userIds", scope.userIds());
+      parameters.addValue("userIds", scope.userIds());
     } else {
-      query.setParameter("elderlyIds", scope.elderlyIds());
+      parameters.addValue("elderlyIds", scope.elderlyIds());
     }
 
-    List<Object[]> results = query.getResultList();
     List<String> columns = columnsFor(table);
-    List<Map<String, Object>> rows = new ArrayList<>();
-
-    for (Object[] result : results) {
-      Map<String, Object> row = new HashMap<>();
-      for (int i = 0; i < columns.size(); i++) {
-        row.put(columns.get(i), result[i]);
-      }
-      rows.add(row);
-    }
-
-    return rows;
+    return jdbc.query(
+        sql,
+        parameters,
+        (result, rowNumber) -> {
+          Map<String, Object> row = new HashMap<>();
+          for (String column : columns) row.put(column, result.getObject(column));
+          return row;
+        });
   }
 
   private List<String> columnsFor(String table) {

@@ -67,6 +67,28 @@ class SyncIntegrationTest {
   }
 
   @Test
+  void incrementalPullDoesNotRepeatUnchangedRecordsOrShiftUtcTimes() throws Exception {
+    UUID id = UUID.randomUUID();
+    assertThat(
+            push("routines", "created", routine(id, elderly, "DAILY", ""), pullTimestamp())
+                .statusCode())
+        .isEqualTo(200);
+    var first = post("/api/sync/pull", "{}");
+    long cursor = ((Number) JsonPath.read(first.body(), "$.data.timestamp")).longValue();
+    List<Map<String, Object>> created =
+        JsonPath.read(first.body(), "$.data.changes.routines.created");
+    var record =
+        created.stream().filter(r -> id.toString().equals(r.get("id"))).findFirst().orElseThrow();
+    assertThat(((Number) record.get("updated_at")).longValue()).isLessThanOrEqualTo(cursor);
+    Map<String, Map<String, List<Object>>> changes =
+        JsonPath.read(
+            post("/api/sync/pull", "{\"lastPulledAt\":" + cursor + "}").body(), "$.data.changes");
+    changes
+        .values()
+        .forEach(table -> table.values().forEach(records -> assertThat(records).isEmpty()));
+  }
+
+  @Test
   void fieldsNullAndOlderClientsRoundTrip() throws Exception {
     UUID id = UUID.randomUUID();
     var created =
