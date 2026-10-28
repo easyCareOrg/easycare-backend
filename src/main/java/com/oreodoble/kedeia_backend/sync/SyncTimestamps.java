@@ -33,7 +33,9 @@ final class SyncTimestamps {
       return null;
     }
     if (value instanceof Timestamp timestamp) {
-      return timestamp.toInstant().toEpochMilli();
+      // PostgreSQL columns are timestamp WITHOUT time zone, storing UTC wall-clock values.
+      // toInstant() would interpret them in the JVM's default zone and shift sync cursors.
+      return toEpochMillis(timestamp.toLocalDateTime());
     }
     if (value instanceof LocalDateTime localDateTime) {
       return toEpochMillis(localDateTime);

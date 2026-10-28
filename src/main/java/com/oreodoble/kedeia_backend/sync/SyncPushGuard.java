@@ -1,0 +1,209 @@
+package com.oreodoble.kedeia_backend.sync;
+
+import com.oreodoble.kedeia_backend.security.UserPrincipal;
+import com.oreodoble.kedeia_backend.sync.dto.PushRequest;
+import com.oreodoble.kedeia_backend.sync.dto.TableChanges;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.web.server.ResponseStatusException;
+
+/** Validates the entire batch before any write, using the same transaction as SyncService. */
+@Component
+@RequiredArgsConstructor
+public class SyncPushGuard {
+  private static final Set<String> WRITABLE =
+      Set.of(
+          "medications",
+          "prescriptions",
+          "routines",
+          "daily_tasks",
+          "medication_logs",
+          "incidents",
+          "vital_signs",
+          "handover_audios",
+          "log_entries");
+  private static final Set<String> READ_ONLY =
+      Set.of("users", "elderlies", "caregiver_assignments");
+  private static final Set<String> OWNER_ONLY = Set.of("medications", "prescriptions", "routines");
+  private final NamedParameterJdbcTemplate jdbc;
+
+  public void validate(UserPrincipal principal, PushRequest request) {
+    if (request.getLastPulledAt() == null
+        || request.getLastPulledAt() < 0
+        || request.getLastPulledAt() > Instant.now().toEpochMilli() + 1000) {
+      throw badRequest("lastPulledAt debe proceder de un pull válido.");
+    }
+    // Serialize sync batches, including concurrent creations of the same client-generated UUID.
+    jdbc.getJdbcTemplate().execute("SELECT pg_advisory_xact_lock(852)");
+    Map<String, Map<String, Map<String, Object>>> pending = new HashMap<>();
+    for (var entry : request.getChanges().entrySet()) {
+      String table = entry.getKey();
+      if (!WRITABLE.contains(table) && !READ_ONLY.contains(table))
+        throw badRequest("Tabla no válida.");
+      TableChanges changes = entry.getValue();
+      if (changes == null) throw badRequest("Cambios de tabla no válidos.");
+      List<Map<String, Object>> records = new ArrayList<>();
+      if (changes.getCreated() != null) records.addAll(changes.getCreated());
+      if (changes.getUpdated() != null) records.addAll(changes.getUpdated());
+      boolean hasDeletes = changes.getDeleted() != null && !changes.getDeleted().isEmpty();
+      if (READ_ONLY.contains(table) && (!records.isEmpty() || hasDeletes)) {
+        throw new ResponseStatusException(
+            HttpStatus.FORBIDDEN, "Esta tabla no admite escrituras por sync.");
+      }
+      Map<String, Map<String, Object>> index = new HashMap<>();
+      for (var record : records) {
+        if (record == null) throw badRequest("Registro no válido.");
+        String id = uuid(record.get("id")).toString();
+        if (index.put(id, record) != null) throw badRequest("Id duplicado en el lote.");
+      }
+      pending.put(table, index);
+    }
+    List<SyncConflictException.Conflict> conflicts = new ArrayList<>();
+    for (String table : pending.keySet().stream().sorted().toList()) {
+      for (var entry :
+          pending.get(table).entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
+        Map<String, Object> existing = row(table, entry.getKey(), true);
+        authorize(principal, table, entry.getValue(), existing, pending);
+        conflict(table, entry.getKey(), existing, request.getLastPulledAt(), false, conflicts);
+      }
+      List<String> deleted = request.getChanges().get(table).getDeleted();
+      if (deleted == null) continue;
+      for (String id : deleted.stream().sorted().toList()) {
+        uuid(id);
+        if (pending.get(table).containsKey(id))
+          throw badRequest("El mismo id se modifica y elimina.");
+        Map<String, Object> existing = row(table, id, true);
+        if (existing == null) continue; // Idempotent retry of a delete.
+        authorize(principal, table, existing, existing, pending);
+        conflict(table, id, existing, request.getLastPulledAt(), true, conflicts);
+      }
+    }
+    if (!conflicts.isEmpty()) throw new SyncConflictException(conflicts);
+  }
+
+  private void conflict(
+      String table,
+      String id,
+      Map<String, Object> existing,
+      long since,
+      boolean deleting,
+      List<SyncConflictException.Conflict> conflicts) {
+    if (existing == null) return;
+    boolean deleted = existing.get("deleted_at") != null;
+    if (deleted && deleting) return;
+    Long modified = SyncTimestamps.toEpochMillisOrNull(existing.get("updated_at"));
+    if (deleted || (modified != null && modified > since)) {
+      conflicts.add(new SyncConflictException.Conflict(table, id, deleted));
+    }
+  }
+
+  private void authorize(
+      UserPrincipal principal,
+      String table,
+      Map<String, Object> record,
+      Map<String, Object> existing,
+      Map<String, Map<String, Map<String, Object>>> pending) {
+    if (READ_ONLY.contains(table)) return;
+    UUID elderlyId = elderlyOf(table, record, pending);
+    if (existing != null && !elderlyId.equals(elderlyOf(table, existing, Map.of())))
+      throw notFound();
+    var elderlies =
+        jdbc.queryForList(
+            "SELECT family_coordinator_id FROM elderlies WHERE id=:id AND deleted_at IS NULL FOR UPDATE",
+            Map.of("id", elderlyId));
+    if (elderlies.isEmpty()) throw notFound();
+    boolean owner =
+        principal.getId().equals(uuid(elderlies.getFirst().get("family_coordinator_id")));
+    boolean assigned = assigned(elderlyId, principal.getId());
+    if (!owner && (!assigned || OWNER_ONLY.contains(table))) throw notFound();
+    if (record.get("caregiver_id") != null) {
+      UUID actor = uuid(record.get("caregiver_id"));
+      if (!actor.equals(principal.getId()) && !assigned(elderlyId, actor)) throw notFound();
+      if (!table.equals("daily_tasks")) {
+        if (existing == null && !actor.equals(principal.getId())) throw notFound();
+        if (existing != null
+            && !Objects.equals(
+                record.get("caregiver_id").toString(),
+                Objects.toString(existing.get("caregiver_id"), null))) throw notFound();
+      }
+    }
+    relation(record, "medication_id", "medications", elderlyId, pending);
+    relation(record, "prescription_id", "prescriptions", elderlyId, pending);
+    relation(record, "routine_id", "routines", elderlyId, pending);
+  }
+
+  private UUID elderlyOf(
+      String table,
+      Map<String, Object> record,
+      Map<String, Map<String, Map<String, Object>>> pending) {
+    if (table.equals("medication_logs")) {
+      Map<String, Object> prescription =
+          referenced("prescriptions", record.get("prescription_id"), pending);
+      return uuid(prescription.get("elderly_id"));
+    }
+    return uuid(record.get("elderly_id"));
+  }
+
+  private void relation(
+      Map<String, Object> record,
+      String column,
+      String table,
+      UUID elderlyId,
+      Map<String, Map<String, Map<String, Object>>> pending) {
+    if (record.get(column) == null) return;
+    var related = referenced(table, record.get(column), pending);
+    if (!elderlyId.equals(uuid(related.get("elderly_id")))) throw notFound();
+  }
+
+  private Map<String, Object> referenced(
+      String table, Object id, Map<String, Map<String, Map<String, Object>>> pending) {
+    String key = uuid(id).toString();
+    var record = pending.getOrDefault(table, Map.of()).get(key);
+    if (record != null) return record;
+    record = row(table, key, false);
+    if (record == null || record.get("deleted_at") != null) throw notFound();
+    return record;
+  }
+
+  private boolean assigned(UUID elderlyId, UUID userId) {
+    return !jdbc.queryForList(
+            "SELECT id FROM caregiver_assignments WHERE elderly_id=:elderly AND caregiver_id=:actor AND status='ACTIVE' AND deleted_at IS NULL",
+            Map.of("elderly", elderlyId, "actor", userId))
+        .isEmpty();
+  }
+
+  private Map<String, Object> row(String table, String id, boolean lock) {
+    var rows =
+        jdbc.queryForList(
+            "SELECT * FROM " + table + " WHERE id=:id" + (lock ? " FOR UPDATE" : ""),
+            Map.of("id", uuid(id)));
+    return rows.isEmpty() ? null : rows.getFirst();
+  }
+
+  private UUID uuid(Object value) {
+    try {
+      return UUID.fromString(Objects.toString(value, ""));
+    } catch (IllegalArgumentException ex) {
+      throw badRequest("Identificador UUID no válido.");
+    }
+  }
+
+  private ResponseStatusException badRequest(String message) {
+    return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
+  }
+
+  private ResponseStatusException notFound() {
+    return new ResponseStatusException(
+        HttpStatus.NOT_FOUND, "Registro no encontrado en tu ámbito.");
+  }
+}
