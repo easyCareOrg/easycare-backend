@@ -30,11 +30,9 @@ import com.oreodoble.kedeia_backend.sync.dto.PullResponse;
 import com.oreodoble.kedeia_backend.sync.dto.PushRequest;
 import com.oreodoble.kedeia_backend.sync.dto.TableChanges;
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.Query;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -43,6 +41,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -73,6 +73,8 @@ public class SyncService {
   private final EntityManager entityManager;
   private final HandoverAudioProcessingService handoverAudioProcessingService;
   private final CloudinaryStorageService cloudinaryStorageService;
+  private final SyncPushGuard pushGuard;
+  private final NamedParameterJdbcTemplate jdbc;
 
   @Transactional(readOnly = true)
   public PullResponse pull(UserPrincipal principal, Long lastPulledAt) {
@@ -93,6 +95,8 @@ public class SyncService {
     if (request.getChanges() == null || request.getChanges().isEmpty()) {
       return;
     }
+
+    pushGuard.validate(principal, request);
 
     for (String table : TABLE_ORDER) {
       TableChanges tableChanges = request.getChanges().get(table);
@@ -311,28 +315,25 @@ public class SyncService {
       return List.of();
     }
 
-    Query query = entityManager.createNativeQuery(sql);
-    query.setParameter("since", since);
+    // Bind LocalDateTime directly with JDBC 4.2. Hibernate's native Timestamp conversion
+    // applies jdbc.time_zone and can shift these UTC wall-clock columns a second time.
+    var parameters = new MapSqlParameterSource("since", since);
 
     if ("users".equals(table)) {
-      query.setParameter("userIds", scope.userIds());
+      parameters.addValue("userIds", scope.userIds());
     } else {
-      query.setParameter("elderlyIds", scope.elderlyIds());
+      parameters.addValue("elderlyIds", scope.elderlyIds());
     }
 
-    List<Object[]> results = query.getResultList();
     List<String> columns = columnsFor(table);
-    List<Map<String, Object>> rows = new ArrayList<>();
-
-    for (Object[] result : results) {
-      Map<String, Object> row = new HashMap<>();
-      for (int i = 0; i < columns.size(); i++) {
-        row.put(columns.get(i), result[i]);
-      }
-      rows.add(row);
-    }
-
-    return rows;
+    return jdbc.query(
+        sql,
+        parameters,
+        (result, rowNumber) -> {
+          Map<String, Object> row = new HashMap<>();
+          for (String column : columns) row.put(column, result.getObject(column));
+          return row;
+        });
   }
 
   private List<String> columnsFor(String table) {
@@ -550,6 +551,7 @@ public class SyncService {
         record.put("end_date", SyncTimestamps.toIsoDate(row.get("end_date")));
       }
       case "daily_tasks" -> {
+        record.put("title", row.get("title"));
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
         record.put("routine_id", SyncTimestamps.uuidToString(row.get("routine_id")));
         record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
@@ -656,37 +658,25 @@ public class SyncService {
       return;
     }
 
-    LocalDateTime clientUpdatedAt = SyncTimestamps.parseDateTimeMillis(record.get("updated_at"));
-
     switch (table) {
-      case "users" -> upsertUser(id, record, clientUpdatedAt);
-      case "elderlies" -> upsertElderly(id, record, clientUpdatedAt);
-      case "caregiver_assignments" -> upsertAssignment(id, record, clientUpdatedAt);
-      case "medications" -> upsertMedication(id, record, clientUpdatedAt);
-      case "prescriptions" -> upsertPrescription(id, record, clientUpdatedAt);
-      case "routines" -> upsertRoutine(id, record, clientUpdatedAt);
-      case "daily_tasks" -> upsertDailyTask(id, record, clientUpdatedAt);
-      case "medication_logs" -> upsertMedicationLog(id, record, clientUpdatedAt);
-      case "incidents" -> upsertIncident(id, record, clientUpdatedAt);
-      case "vital_signs" -> upsertVitalSign(id, record, clientUpdatedAt);
-      case "handover_audios" -> upsertHandoverAudio(id, record, clientUpdatedAt);
-      case "log_entries" -> upsertLogEntry(id, record, clientUpdatedAt);
+      case "users" -> upsertUser(id, record);
+      case "elderlies" -> upsertElderly(id, record);
+      case "caregiver_assignments" -> upsertAssignment(id, record);
+      case "medications" -> upsertMedication(id, record);
+      case "prescriptions" -> upsertPrescription(id, record);
+      case "routines" -> upsertRoutine(id, record);
+      case "daily_tasks" -> upsertDailyTask(id, record);
+      case "medication_logs" -> upsertMedicationLog(id, record);
+      case "incidents" -> upsertIncident(id, record);
+      case "vital_signs" -> upsertVitalSign(id, record);
+      case "handover_audios" -> upsertHandoverAudio(id, record);
+      case "log_entries" -> upsertLogEntry(id, record);
       default -> {}
     }
   }
 
-  private boolean shouldSkip(LocalDateTime serverUpdatedAt, LocalDateTime clientUpdatedAt) {
-    if (serverUpdatedAt == null || clientUpdatedAt == null) {
-      return false;
-    }
-    return !clientUpdatedAt.isAfter(serverUpdatedAt);
-  }
-
-  private void upsertUser(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+  private void upsertUser(UUID id, Map<String, Object> record) {
     User existing = entityManager.find(User.class, id);
-    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
-      return;
-    }
 
     User user = existing != null ? existing : new User();
     if (existing == null) {
@@ -705,23 +695,13 @@ public class SyncService {
       user.setRole(Role.valueOf(record.get("role").toString()));
     }
     user.setDeletedAt(null);
-    if (clientUpdatedAt != null) {
-      user.setUpdatedAt(clientUpdatedAt);
-    }
     if (existing == null) {
-      LocalDateTime createdAt = SyncTimestamps.parseDateTimeMillis(record.get("created_at"));
-      if (createdAt != null) {
-        user.setCreatedAt(createdAt);
-      }
       entityManager.persist(user);
     }
   }
 
-  private void upsertElderly(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+  private void upsertElderly(UUID id, Map<String, Object> record) {
     Elderly existing = entityManager.find(Elderly.class, id);
-    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
-      return;
-    }
 
     Elderly elderly = existing != null ? existing : new Elderly();
     if (existing == null) {
@@ -736,18 +716,13 @@ public class SyncService {
     elderly.setBloodType(asString(record.get("blood_type")));
     elderly.setAllergies(asString(record.get("allergies")));
     elderly.setDeletedAt(null);
-    applyTimestamps(elderly, record, clientUpdatedAt, existing == null);
     if (existing == null) {
       entityManager.persist(elderly);
     }
   }
 
-  private void upsertAssignment(
-      UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+  private void upsertAssignment(UUID id, Map<String, Object> record) {
     CaregiverAssignment existing = entityManager.find(CaregiverAssignment.class, id);
-    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
-      return;
-    }
 
     CaregiverAssignment assignment = existing != null ? existing : new CaregiverAssignment();
     if (existing == null) {
@@ -762,18 +737,13 @@ public class SyncService {
             User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
     assignment.setStatus(AssignmentStatus.valueOf(record.get("status").toString()));
     assignment.setDeletedAt(null);
-    applyTimestamps(assignment, record, clientUpdatedAt, existing == null);
     if (existing == null) {
       entityManager.persist(assignment);
     }
   }
 
-  private void upsertMedication(
-      UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+  private void upsertMedication(UUID id, Map<String, Object> record) {
     Medication existing = entityManager.find(Medication.class, id);
-    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
-      return;
-    }
 
     Medication medication = existing != null ? existing : new Medication();
     if (existing == null) {
@@ -787,18 +757,13 @@ public class SyncService {
     medication.setActiveIngredient(asString(record.get("active_ingredient")));
     medication.setFormat(MedicationFormat.valueOf(record.get("format").toString()));
     medication.setDeletedAt(null);
-    applyTimestamps(medication, record, clientUpdatedAt, existing == null);
     if (existing == null) {
       entityManager.persist(medication);
     }
   }
 
-  private void upsertPrescription(
-      UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+  private void upsertPrescription(UUID id, Map<String, Object> record) {
     Prescription existing = entityManager.find(Prescription.class, id);
-    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
-      return;
-    }
 
     Prescription prescription = existing != null ? existing : new Prescription();
     if (existing == null) {
@@ -819,17 +784,13 @@ public class SyncService {
     prescription.setEndDate(SyncTimestamps.parseDate(record.get("end_date")));
     prescription.setInstructions(asString(record.get("instructions")));
     prescription.setDeletedAt(null);
-    applyTimestamps(prescription, record, clientUpdatedAt, existing == null);
     if (existing == null) {
       entityManager.persist(prescription);
     }
   }
 
-  private void upsertRoutine(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+  private void upsertRoutine(UUID id, Map<String, Object> record) {
     Routine existing = entityManager.find(Routine.class, id);
-    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
-      return;
-    }
 
     Routine routine = existing != null ? existing : new Routine();
     if (existing == null) {
@@ -843,24 +804,35 @@ public class SyncService {
     routine.setDescription(asString(record.get("description")));
     routine.setRecurrence(RoutineRecurrence.valueOf(record.get("recurrence").toString()));
     routine.setScheduledTime(SyncTimestamps.parseTime(record.get("scheduled_time")));
-    routine.setSpecificDates(asString(record.get("specific_dates")));
-    routine.setWeekDays(asString(record.get("week_days")));
-    routine.setMonthDay(asInteger(record.get("month_day")));
-    routine.setIsEndOfMonth(asNullableBoolean(record.get("is_end_of_month")));
-    routine.setStartDate(SyncTimestamps.parseDate(record.get("start_date")));
-    routine.setEndDate(SyncTimestamps.parseDate(record.get("end_date")));
+    if (record.containsKey("specific_dates"))
+      routine.setSpecificDates(asString(record.get("specific_dates")));
+    if (record.containsKey("week_days")) routine.setWeekDays(asString(record.get("week_days")));
+    if (record.containsKey("month_day")) {
+      Object value = record.get("month_day");
+      if (value != null
+          && (!(value instanceof Number number)
+              || number.intValue() < 1
+              || number.intValue() > 31
+              || number.doubleValue() != number.intValue())) {
+        throw new org.springframework.web.server.ResponseStatusException(
+            org.springframework.http.HttpStatus.BAD_REQUEST, "month_day debe estar entre 1 y 31.");
+      }
+      routine.setMonthDay(value == null ? null : ((Number) value).intValue());
+    }
+    if (record.containsKey("is_end_of_month"))
+      routine.setIsEndOfMonth(nullableBoolean(record.get("is_end_of_month")));
+    if (record.containsKey("start_date"))
+      routine.setStartDate(SyncTimestamps.parseDate(record.get("start_date")));
+    if (record.containsKey("end_date"))
+      routine.setEndDate(SyncTimestamps.parseDate(record.get("end_date")));
     routine.setDeletedAt(null);
-    applyTimestamps(routine, record, clientUpdatedAt, existing == null);
     if (existing == null) {
       entityManager.persist(routine);
     }
   }
 
-  private void upsertDailyTask(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+  private void upsertDailyTask(UUID id, Map<String, Object> record) {
     DailyTask existing = entityManager.find(DailyTask.class, id);
-    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
-      return;
-    }
 
     DailyTask task = existing != null ? existing : new DailyTask();
     if (existing == null) {
@@ -878,22 +850,18 @@ public class SyncService {
         caregiverId != null ? entityManager.getReference(User.class, caregiverId) : null);
     task.setTitle(asString(record.get("title")));
     task.setScheduledDate(SyncTimestamps.parseDate(record.get("scheduled_date")));
+    if (record.containsKey("title")) task.setTitle(asString(record.get("title")));
     task.setStatus(TaskStatus.valueOf(record.get("status").toString()));
     task.setCompletedAt(SyncTimestamps.parseDateTimeMillis(record.get("completed_at")));
     task.setNotes(asString(record.get("notes")));
     task.setDeletedAt(null);
-    applyTimestamps(task, record, clientUpdatedAt, existing == null);
     if (existing == null) {
       entityManager.persist(task);
     }
   }
 
-  private void upsertMedicationLog(
-      UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+  private void upsertMedicationLog(UUID id, Map<String, Object> record) {
     MedicationLog existing = entityManager.find(MedicationLog.class, id);
-    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
-      return;
-    }
 
     MedicationLog log = existing != null ? existing : new MedicationLog();
     if (existing == null) {
@@ -911,17 +879,13 @@ public class SyncService {
     log.setStatus(MedicationLogStatus.valueOf(record.get("status").toString()));
     log.setExceptionReason(asString(record.get("exception_reason")));
     log.setDeletedAt(null);
-    applyTimestamps(log, record, clientUpdatedAt, existing == null);
     if (existing == null) {
       entityManager.persist(log);
     }
   }
 
-  private void upsertIncident(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+  private void upsertIncident(UUID id, Map<String, Object> record) {
     Incident existing = entityManager.find(Incident.class, id);
-    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
-      return;
-    }
 
     Incident incident = existing != null ? existing : new Incident();
     if (existing == null) {
@@ -940,17 +904,13 @@ public class SyncService {
     incident.setOccurredAt(SyncTimestamps.parseDateTimeMillis(record.get("occurred_at")));
     incident.setRequiresMedicalAttention(asBoolean(record.get("requires_medical_attention")));
     incident.setDeletedAt(null);
-    applyTimestamps(incident, record, clientUpdatedAt, existing == null);
     if (existing == null) {
       entityManager.persist(incident);
     }
   }
 
-  private void upsertVitalSign(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+  private void upsertVitalSign(UUID id, Map<String, Object> record) {
     VitalSign existing = entityManager.find(VitalSign.class, id);
-    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
-      return;
-    }
 
     VitalSign vitalSign = existing != null ? existing : new VitalSign();
     if (existing == null) {
@@ -975,18 +935,13 @@ public class SyncService {
     vitalSign.setUnit(asString(record.get("unit")));
     vitalSign.setMeasuredAt(SyncTimestamps.parseDateTimeMillis(record.get("measured_at")));
     vitalSign.setDeletedAt(null);
-    applyTimestamps(vitalSign, record, clientUpdatedAt, existing == null);
     if (existing == null) {
       entityManager.persist(vitalSign);
     }
   }
 
-  private void upsertHandoverAudio(
-      UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+  private void upsertHandoverAudio(UUID id, Map<String, Object> record) {
     HandoverAudio existing = entityManager.find(HandoverAudio.class, id);
-    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
-      return;
-    }
 
     HandoverAudio audio = existing != null ? existing : new HandoverAudio();
     if (existing == null) {
@@ -1019,7 +974,6 @@ public class SyncService {
     }
     // When protectServerProgress: keep existing status, transcription, and tags.
 
-    applyTimestamps(audio, record, clientUpdatedAt, existing == null);
     if (existing == null) {
       entityManager.persist(audio);
     }
@@ -1149,11 +1103,8 @@ public class SyncService {
     }
   }
 
-  private void upsertLogEntry(UUID id, Map<String, Object> record, LocalDateTime clientUpdatedAt) {
+  private void upsertLogEntry(UUID id, Map<String, Object> record) {
     LogEntry existing = entityManager.find(LogEntry.class, id);
-    if (existing != null && shouldSkip(existing.getUpdatedAt(), clientUpdatedAt)) {
-      return;
-    }
 
     LogEntry entry = existing != null ? existing : new LogEntry();
     if (existing == null) {
@@ -1171,44 +1122,13 @@ public class SyncService {
     entry.setRawAudioTranscript(asString(record.get("raw_audio_transcript")));
     entry.setRecordedAt(SyncTimestamps.parseDateTimeMillis(record.get("recorded_at")));
     entry.setDeletedAt(null);
-    applyTimestamps(entry, record, clientUpdatedAt, existing == null);
     if (existing == null) {
       entityManager.persist(entry);
     }
   }
 
-  private void applyTimestamps(
-      com.oreodoble.kedeia_backend.model.BaseEntity entity,
-      Map<String, Object> record,
-      LocalDateTime clientUpdatedAt,
-      boolean isNew) {
-    if (isNew) {
-      LocalDateTime createdAt = SyncTimestamps.parseDateTimeMillis(record.get("created_at"));
-      if (createdAt != null) {
-        entity.setCreatedAt(createdAt);
-      }
-    }
-    if (clientUpdatedAt != null) {
-      entity.setUpdatedAt(clientUpdatedAt);
-    }
-  }
-
   private static String asString(Object value) {
     return value == null ? null : value.toString();
-  }
-
-  private static Integer asInteger(Object value) {
-    if (value == null) {
-      return null;
-    }
-    if (value instanceof Number number) {
-      return number.intValue();
-    }
-    try {
-      return Integer.parseInt(value.toString().trim());
-    } catch (NumberFormatException e) {
-      return null;
-    }
   }
 
   private static Boolean asBoolean(Object value) {
@@ -1221,21 +1141,13 @@ public class SyncService {
     return Boolean.parseBoolean(value.toString());
   }
 
-  private static Boolean asNullableBoolean(Object value) {
-    if (value == null) {
-      return null;
-    }
-    if (value instanceof Boolean bool) {
-      return bool;
-    }
-    if (value instanceof Number number) {
-      return number.intValue() != 0;
-    }
-    String str = value.toString().trim();
-    if (str.isEmpty()) {
-      return null;
-    }
-    return "true".equalsIgnoreCase(str) || "1".equals(str);
+  private static Boolean nullableBoolean(Object value) {
+    if (value == null) return null;
+    if (value instanceof Boolean bool) return bool;
+    if (value instanceof Number number && (number.doubleValue() == 0 || number.doubleValue() == 1))
+      return number.intValue() == 1;
+    throw new org.springframework.web.server.ResponseStatusException(
+        org.springframework.http.HttpStatus.BAD_REQUEST, "Booleano no válido.");
   }
 
   private record SyncScope(Set<UUID> elderlyIds, Set<UUID> userIds) {}

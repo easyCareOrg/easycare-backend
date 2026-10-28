@@ -10,6 +10,7 @@ import java.util.UUID;
 import lombok.Getter;
 import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.SourceType;
 import org.hibernate.annotations.UpdateTimestamp;
 import org.springframework.data.annotation.CreatedBy;
 import org.springframework.data.annotation.LastModifiedBy;
@@ -23,11 +24,11 @@ public abstract class BaseEntity {
 
   @Id private UUID id;
 
-  @CreationTimestamp
+  @CreationTimestamp(source = SourceType.DB)
   @Column(name = "created_at", updatable = false)
   private LocalDateTime createdAt;
 
-  @UpdateTimestamp
+  @UpdateTimestamp(source = SourceType.DB)
   @Column(name = "updated_at")
   private LocalDateTime updatedAt;
 

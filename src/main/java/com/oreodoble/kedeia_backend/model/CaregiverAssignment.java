@@ -24,7 +24,9 @@ import org.hibernate.annotations.SQLRestriction;
 @NoArgsConstructor
 @AllArgsConstructor
 @Builder
-@SQLDelete(sql = "UPDATE caregiver_assignments SET deleted_at = CURRENT_TIMESTAMP WHERE id=?")
+@SQLDelete(
+    sql =
+        "UPDATE caregiver_assignments SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id=?")
 @SQLRestriction("deleted_at IS NULL")
 public class CaregiverAssignment extends BaseEntity {
 
