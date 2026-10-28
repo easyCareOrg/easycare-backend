@@ -18,6 +18,7 @@ public class HandoverAudioProcessingService {
   private final HandoverAudioRepository handoverAudioRepository;
   private final GroqTranscriptionClient groqTranscriptionClient;
   private final CloudinaryStorageService cloudinaryStorageService;
+  private final HandoverAudioSseService handoverAudioSseService;
   private final TransactionTemplate transactionTemplate;
 
   @Async
@@ -41,6 +42,8 @@ public class HandoverAudioProcessingService {
         return;
       }
 
+      handoverAudioSseService.publishStatusUpdate(handoverAudioId);
+
       String deliveryUrl = cloudinaryStorageService.toDeliveryUrl(storedAudioUrl);
       String transcription =
           groqTranscriptionClient.transcribeFromUrl(
@@ -59,6 +62,8 @@ public class HandoverAudioProcessingService {
             audio.setProcessingStatus(AudioProcessingStatus.COMPLETED);
             handoverAudioRepository.save(audio);
           });
+
+      handoverAudioSseService.publishStatusUpdate(handoverAudioId);
     } catch (Exception e) {
       log.error("Error procesando handover audio {}", handoverAudioId, e);
       transactionTemplate.executeWithoutResult(
@@ -70,6 +75,7 @@ public class HandoverAudioProcessingService {
                         audio.setProcessingStatus(AudioProcessingStatus.ERROR);
                         handoverAudioRepository.save(audio);
                       }));
+      handoverAudioSseService.publishStatusUpdate(handoverAudioId);
     }
   }
 

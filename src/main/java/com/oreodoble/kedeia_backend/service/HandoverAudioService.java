@@ -25,6 +25,7 @@ public class HandoverAudioService {
   private final ElderlyAccessService elderlyAccessService;
   private final CloudinaryStorageService cloudinaryStorageService;
   private final HandoverAudioProcessingService handoverAudioProcessingService;
+  private final HandoverAudioSseService handoverAudioSseService;
   private final HandoverAudioMapper handoverAudioMapper;
 
   @Transactional
@@ -86,6 +87,7 @@ public class HandoverAudioService {
 
   private void enqueueProcessingAfterCommit(UUID handoverAudioId) {
     if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      handoverAudioSseService.publishStatusUpdate(handoverAudioId);
       handoverAudioProcessingService.processAsync(handoverAudioId);
       return;
     }
@@ -93,6 +95,7 @@ public class HandoverAudioService {
         new TransactionSynchronization() {
           @Override
           public void afterCommit() {
+            handoverAudioSseService.publishStatusUpdate(handoverAudioId);
             handoverAudioProcessingService.processAsync(handoverAudioId);
           }
         });

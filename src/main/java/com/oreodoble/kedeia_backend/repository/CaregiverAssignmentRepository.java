@@ -10,6 +10,8 @@ public interface CaregiverAssignmentRepository extends JpaRepository<CaregiverAs
 
   List<CaregiverAssignment> findByCaregiverIdAndStatus(UUID caregiverId, AssignmentStatus status);
 
+  List<CaregiverAssignment> findByElderlyIdAndStatus(UUID elderlyId, AssignmentStatus status);
+
   boolean existsByElderlyIdAndCaregiverIdAndStatus(
       UUID elderlyId, UUID caregiverId, AssignmentStatus status);
 }
