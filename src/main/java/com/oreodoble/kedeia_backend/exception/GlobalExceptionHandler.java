@@ -18,6 +18,8 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
+import org.springframework.web.context.request.async.AsyncRequestTimeoutException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -25,6 +27,11 @@ import org.springframework.web.server.ResponseStatusException;
 public class GlobalExceptionHandler {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+  @ExceptionHandler({AsyncRequestTimeoutException.class, AsyncRequestNotUsableException.class})
+  public void handleAsyncDisconnect() {
+    // Normal SSE client disconnect or timeout; response is already committed as text/event-stream.
+  }
 
   @ExceptionHandler({IllegalArgumentException.class, java.time.DateTimeException.class})
   public ResponseEntity<ApiResponse<Void>> handleInvalidValue(Exception ex) {

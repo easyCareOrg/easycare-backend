@@ -43,7 +43,7 @@ public class SecurityConfig {
             exceptions -> exceptions.authenticationEntryPoint(jwtAuthenticationEntryPoint))
         .authorizeHttpRequests(
             auth ->
-                auth.dispatcherTypeMatchers(DispatcherType.ERROR)
+                auth.dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC)
                     .permitAll()
                     .requestMatchers("/api/auth/**")
                     .permitAll()

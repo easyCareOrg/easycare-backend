@@ -1,7 +1,11 @@
 package com.oreodoble.kedeia_backend.model;
 
+import com.oreodoble.kedeia_backend.model.enums.AudioProcessingStatus;
+import com.oreodoble.kedeia_backend.model.enums.AudioUrlType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
@@ -38,6 +42,19 @@ public class HandoverAudio extends BaseEntity {
 
   @Column(name = "audio_url", nullable = false)
   private String audioUrl;
+
+  @Enumerated(EnumType.STRING)
+  @Column(name = "url_type", nullable = false, columnDefinition = "varchar(32) default 'REMOTE'")
+  @Builder.Default
+  private AudioUrlType urlType = AudioUrlType.REMOTE;
+
+  @Enumerated(EnumType.STRING)
+  @Column(
+      name = "processing_status",
+      nullable = false,
+      columnDefinition = "varchar(32) default 'PENDING'")
+  @Builder.Default
+  private AudioProcessingStatus processingStatus = AudioProcessingStatus.PENDING;
 
   @Column(name = "transcription_text", columnDefinition = "TEXT")
   private String transcriptionText;

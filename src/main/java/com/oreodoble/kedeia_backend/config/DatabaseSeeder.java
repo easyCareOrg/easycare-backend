@@ -13,6 +13,8 @@ import com.oreodoble.kedeia_backend.model.Routine;
 import com.oreodoble.kedeia_backend.model.User;
 import com.oreodoble.kedeia_backend.model.VitalSign;
 import com.oreodoble.kedeia_backend.model.enums.AssignmentStatus;
+import com.oreodoble.kedeia_backend.model.enums.AudioProcessingStatus;
+import com.oreodoble.kedeia_backend.model.enums.AudioUrlType;
 import com.oreodoble.kedeia_backend.model.enums.IncidentSeverity;
 import com.oreodoble.kedeia_backend.model.enums.IncidentType;
 import com.oreodoble.kedeia_backend.model.enums.MedicationFormat;
@@ -869,6 +871,8 @@ public class DatabaseSeeder implements CommandLineRunner {
   @Override
   @Transactional
   public void run(String... args) {
+    applyLegacyDataMigrations();
+
     Long count =
         entityManager.createQuery("SELECT COUNT(u) FROM User u", Long.class).getSingleResult();
     if (count > 0) {
@@ -901,6 +905,41 @@ public class DatabaseSeeder implements CommandLineRunner {
     System.out.println("Datos de prueba insertados con éxito:");
     counters.forEach((entity, total) -> System.out.printf("  - %-20s %d%n", entity, total));
     System.out.println("Contraseña de todos los usuarios: " + DEFAULT_PASSWORD);
+  }
+
+  private void applyLegacyDataMigrations() {
+    try {
+      // Rutinas antiguas: empiezan el día de su creación y no tienen fin.
+      entityManager
+          .createNativeQuery(
+              "UPDATE routines SET start_date = CAST(created_at AS date) "
+                  + "WHERE start_date IS NULL AND recurrence <> 'CUSTOM'")
+          .executeUpdate();
+
+      // WEEKLY antiguas sin días: el día de la semana de su creación (ISO 1 = lunes).
+      entityManager
+          .createNativeQuery(
+              "UPDATE routines SET week_days = CAST(EXTRACT(ISODOW FROM created_at) AS text) "
+                  + "WHERE recurrence = 'WEEKLY' AND (week_days IS NULL OR week_days = '')")
+          .executeUpdate();
+
+      // CUSTOM antiguas sin fechas: la fecha de su creación.
+      entityManager
+          .createNativeQuery(
+              "UPDATE routines SET specific_dates = to_char(created_at, 'YYYY-MM-DD') "
+                  + "WHERE recurrence = 'CUSTOM' AND (specific_dates IS NULL OR specific_dates = '')")
+          .executeUpdate();
+
+      // Tareas antiguas: copia del título de su rutina.
+      entityManager
+          .createNativeQuery(
+              "UPDATE daily_tasks SET title = ("
+                  + "  SELECT r.title FROM routines r WHERE r.id = daily_tasks.routine_id"
+                  + ") WHERE title IS NULL AND routine_id IS NOT NULL")
+          .executeUpdate();
+    } catch (Exception e) {
+      System.out.println("Migración de datos legados omitida o no requerida: " + e.getMessage());
+    }
   }
 
   private void seedElderly(
@@ -991,15 +1030,20 @@ public class DatabaseSeeder implements CommandLineRunner {
     // Rutinas y tareas diarias
     for (int idx : seed.routines()) {
       RoutineSeed routineSeed = ROUTINES.get(idx);
-      Routine routine =
-          save(
-              Routine.builder()
-                  .elderly(elderly)
-                  .title(routineSeed.title())
-                  .description(routineSeed.description())
-                  .recurrence(routineSeed.recurrence())
-                  .scheduledTime(routineSeed.time())
-                  .build());
+      Routine.RoutineBuilder routineBuilder =
+          Routine.builder()
+              .elderly(elderly)
+              .title(routineSeed.title())
+              .description(routineSeed.description())
+              .recurrence(routineSeed.recurrence())
+              .scheduledTime(routineSeed.time())
+              .startDate(today.minusDays(HISTORY_DAYS));
+
+      if (routineSeed.recurrence() == RoutineRecurrence.WEEKLY) {
+        routineBuilder.weekDays(String.valueOf((idx % 7) + 1));
+      }
+
+      Routine routine = save(routineBuilder.build());
 
       seedDailyTasks(elderly, routine, idx, activeCaregivers, now, today);
     }
@@ -1058,6 +1102,10 @@ public class DatabaseSeeder implements CommandLineRunner {
         MedicationLog.MedicationLogBuilder log =
             MedicationLog.builder()
                 .prescription(prescription)
+                .elderly(prescription.getElderly())
+                .medication(prescription.getMedication())
+                .doseAmount(prescription.getDoseAmount())
+                .doseUnit(prescription.getDoseUnit())
                 .caregiver(pick(caregivers))
                 .scheduledTime(scheduled);
 
@@ -1117,24 +1165,28 @@ public class DatabaseSeeder implements CommandLineRunner {
   private void seedIsolatedTasks(Elderly elderly, List<User> caregivers, LocalDate today) {
     // Una ya realizada en el pasado
     LocalDate pastDay = today.minusDays(1 + random.nextInt(HISTORY_DAYS));
+    String pastTask = pick(ISOLATED_TASKS);
     save(
         DailyTask.builder()
             .elderly(elderly)
             .caregiver(pick(caregivers))
+            .title(pastTask)
             .scheduledDate(pastDay)
             .status(TaskStatus.COMPLETED)
             .completedAt(pastDay.atTime(10 + random.nextInt(8), random.nextInt(60)))
-            .notes(pick(ISOLATED_TASKS))
+            .notes(pastTask)
             .build());
 
     // Dos pendientes en los próximos días
     for (int i = 0; i < 2; i++) {
+      String pendingTask = pick(ISOLATED_TASKS);
       save(
           DailyTask.builder()
               .elderly(elderly)
+              .title(pendingTask)
               .scheduledDate(today.plusDays(1 + random.nextInt(10)))
               .status(TaskStatus.PENDING)
-              .notes(pick(ISOLATED_TASKS))
+              .notes(pendingTask)
               .build());
     }
   }
@@ -1314,6 +1366,8 @@ public class DatabaseSeeder implements CommandLineRunner {
               .caregiver(pick(caregivers))
               .audioUrl(
                   "https://storage.kedeia.com/handovers/" + elderly.getId() + "/" + day + ".m4a")
+              .urlType(AudioUrlType.REMOTE)
+              .processingStatus(AudioProcessingStatus.COMPLETED)
               .transcriptionText(seed.transcription())
               .extractedTags(seed.tags())
               .recordedAt(recordedAt)

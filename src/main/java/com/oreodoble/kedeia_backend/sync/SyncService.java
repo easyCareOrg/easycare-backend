@@ -13,6 +13,8 @@ import com.oreodoble.kedeia_backend.model.Routine;
 import com.oreodoble.kedeia_backend.model.User;
 import com.oreodoble.kedeia_backend.model.VitalSign;
 import com.oreodoble.kedeia_backend.model.enums.AssignmentStatus;
+import com.oreodoble.kedeia_backend.model.enums.AudioProcessingStatus;
+import com.oreodoble.kedeia_backend.model.enums.AudioUrlType;
 import com.oreodoble.kedeia_backend.model.enums.IncidentSeverity;
 import com.oreodoble.kedeia_backend.model.enums.IncidentType;
 import com.oreodoble.kedeia_backend.model.enums.MedicationFormat;
@@ -22,6 +24,8 @@ import com.oreodoble.kedeia_backend.model.enums.RoutineRecurrence;
 import com.oreodoble.kedeia_backend.model.enums.TaskStatus;
 import com.oreodoble.kedeia_backend.model.enums.VitalSignType;
 import com.oreodoble.kedeia_backend.security.UserPrincipal;
+import com.oreodoble.kedeia_backend.service.CloudinaryStorageService;
+import com.oreodoble.kedeia_backend.service.HandoverAudioProcessingService;
 import com.oreodoble.kedeia_backend.sync.dto.PullResponse;
 import com.oreodoble.kedeia_backend.sync.dto.PushRequest;
 import com.oreodoble.kedeia_backend.sync.dto.TableChanges;
@@ -41,6 +45,8 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 @RequiredArgsConstructor
@@ -61,7 +67,12 @@ public class SyncService {
           "handover_audios",
           "log_entries");
 
+  /** Placeholder stored instead of device {@code file://} paths during metadata sync. */
+  private static final String LOCAL_AUDIO_PLACEHOLDER = "pending://local";
+
   private final EntityManager entityManager;
+  private final HandoverAudioProcessingService handoverAudioProcessingService;
+  private final CloudinaryStorageService cloudinaryStorageService;
   private final SyncPushGuard pushGuard;
   private final NamedParameterJdbcTemplate jdbc;
 
@@ -279,8 +290,9 @@ public class SyncService {
               """;
           case "handover_audios" ->
               """
-              SELECT id, elderly_id, caregiver_id, audio_url, transcription_text, extracted_tags,
-                     recorded_at, created_at, updated_at, deleted_at
+              SELECT id, elderly_id, caregiver_id, audio_url, url_type, processing_status,
+                     transcription_text, extracted_tags, recorded_at, created_at, updated_at,
+                     deleted_at
               FROM handover_audios
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
@@ -457,6 +469,8 @@ public class SyncService {
               "elderly_id",
               "caregiver_id",
               "audio_url",
+              "url_type",
+              "processing_status",
               "transcription_text",
               "extracted_tags",
               "recorded_at",
@@ -541,6 +555,7 @@ public class SyncService {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
         record.put("routine_id", SyncTimestamps.uuidToString(row.get("routine_id")));
         record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("title", row.get("title"));
         record.put("scheduled_date", SyncTimestamps.toIsoDate(row.get("scheduled_date")));
         record.put("status", row.get("status"));
         record.put("completed_at", SyncTimestamps.toEpochMillisOrNull(row.get("completed_at")));
@@ -576,7 +591,15 @@ public class SyncService {
       case "handover_audios" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
         record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
-        record.put("audio_url", row.get("audio_url"));
+        // Clients receive a signed delivery URL; DB keeps the stable Cloudinary ref.
+        Object storedUrl = row.get("audio_url");
+        record.put(
+            "audio_url",
+            storedUrl == null
+                ? null
+                : cloudinaryStorageService.toDeliveryUrlOrPassthrough(storedUrl.toString()));
+        record.put("url_type", row.get("url_type"));
+        record.put("processing_status", row.get("processing_status"));
         record.put("transcription_text", row.get("transcription_text"));
         record.put("extracted_tags", row.get("extracted_tags"));
         record.put("recorded_at", SyncTimestamps.toEpochMillisOrNull(row.get("recorded_at")));
@@ -825,6 +848,7 @@ public class SyncService {
     UUID caregiverId = SyncTimestamps.parseUuid(record.get("caregiver_id"));
     task.setCaregiver(
         caregiverId != null ? entityManager.getReference(User.class, caregiverId) : null);
+    task.setTitle(asString(record.get("title")));
     task.setScheduledDate(SyncTimestamps.parseDate(record.get("scheduled_date")));
     if (record.containsKey("title")) task.setTitle(asString(record.get("title")));
     task.setStatus(TaskStatus.valueOf(record.get("status").toString()));
@@ -930,13 +954,152 @@ public class SyncService {
     audio.setCaregiver(
         entityManager.getReference(
             User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
-    audio.setAudioUrl(asString(record.get("audio_url")));
-    audio.setTranscriptionText(asString(record.get("transcription_text")));
-    audio.setExtractedTags(asString(record.get("extracted_tags")));
     audio.setRecordedAt(SyncTimestamps.parseDateTimeMillis(record.get("recorded_at")));
     audio.setDeletedAt(null);
+
+    String incomingUrl = asString(record.get("audio_url"));
+    AudioUrlType incomingUrlType = parseAudioUrlType(record.get("url_type"), incomingUrl);
+    applyHandoverAudioUrl(audio, existing, incomingUrl, incomingUrlType);
+
+    AudioProcessingStatus incomingStatus =
+        parseAudioProcessingStatus(record.get("processing_status"));
+    boolean protectServerProgress =
+        existing != null
+            && processingRank(existing.getProcessingStatus()) > processingRank(incomingStatus);
+
+    if (!protectServerProgress) {
+      audio.setProcessingStatus(incomingStatus);
+      audio.setTranscriptionText(asString(record.get("transcription_text")));
+      audio.setExtractedTags(asString(record.get("extracted_tags")));
+    }
+    // When protectServerProgress: keep existing status, transcription, and tags.
+
     if (existing == null) {
       entityManager.persist(audio);
+    }
+
+    if (audio.getProcessingStatus() == AudioProcessingStatus.UPLOADED) {
+      enqueueHandoverProcessingAfterCommit(audio.getId());
+    }
+  }
+
+  /**
+   * Never persist device {@code file://} paths. If the server already has a remote URL / Cloudinary
+   * ref, keep it even when the client still reports LOCAL / file:// or a temporary signed HTTPS
+   * URL.
+   */
+  private static void applyHandoverAudioUrl(
+      HandoverAudio audio,
+      HandoverAudio existing,
+      String incomingUrl,
+      AudioUrlType incomingUrlType) {
+    boolean serverHasRemote =
+        existing != null
+            && existing.getUrlType() == AudioUrlType.REMOTE
+            && existing.getAudioUrl() != null
+            && !isLocalDeviceAudioUrl(existing.getAudioUrl());
+
+    if (serverHasRemote) {
+      audio.setAudioUrl(existing.getAudioUrl());
+      audio.setUrlType(AudioUrlType.REMOTE);
+      return;
+    }
+
+    if (incomingUrlType == AudioUrlType.LOCAL || isLocalDeviceAudioUrl(incomingUrl)) {
+      audio.setAudioUrl(LOCAL_AUDIO_PLACEHOLDER);
+      audio.setUrlType(AudioUrlType.LOCAL);
+      return;
+    }
+
+    // Prefer stable Cloudinary refs; do not persist ephemeral signed delivery URLs from clients.
+    if (incomingUrl != null && CloudinaryStorageService.isCloudinaryRef(incomingUrl)) {
+      audio.setAudioUrl(incomingUrl);
+      audio.setUrlType(AudioUrlType.REMOTE);
+      return;
+    }
+
+    if (incomingUrl != null && looksLikeSignedOrPublicHttpUrl(incomingUrl)) {
+      // Client echoed a delivery URL before the server stored the upload ref — keep placeholder
+      // until multipart upload completes (upload endpoint sets the Cloudinary ref).
+      audio.setAudioUrl(LOCAL_AUDIO_PLACEHOLDER);
+      audio.setUrlType(AudioUrlType.LOCAL);
+      return;
+    }
+
+    audio.setAudioUrl(incomingUrl != null ? incomingUrl : LOCAL_AUDIO_PLACEHOLDER);
+    audio.setUrlType(incomingUrl != null ? AudioUrlType.REMOTE : AudioUrlType.LOCAL);
+  }
+
+  private static boolean looksLikeSignedOrPublicHttpUrl(String audioUrl) {
+    String trimmed = audioUrl.trim().toLowerCase();
+    return trimmed.startsWith("https://") || trimmed.startsWith("http://");
+  }
+
+  private static boolean isLocalDeviceAudioUrl(String audioUrl) {
+    if (audioUrl == null || audioUrl.isBlank()) {
+      return false;
+    }
+    String trimmed = audioUrl.trim();
+    return trimmed.startsWith("file://")
+        || trimmed.startsWith("content://")
+        || trimmed.startsWith("pending://");
+  }
+
+  /**
+   * Higher rank = further along the server pipeline. ERROR/PENDING/UPLOADING are pre-upload and
+   * must not overwrite UPLOADED/PROCESSING/COMPLETED.
+   */
+  private static int processingRank(AudioProcessingStatus status) {
+    if (status == null) {
+      return 0;
+    }
+    return switch (status) {
+      case PENDING, ERROR, UPLOADING -> 0;
+      case UPLOADED -> 2;
+      case PROCESSING -> 3;
+      case COMPLETED -> 4;
+    };
+  }
+
+  private void enqueueHandoverProcessingAfterCommit(UUID handoverAudioId) {
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      handoverAudioProcessingService.processAsync(handoverAudioId);
+      return;
+    }
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCommit() {
+            handoverAudioProcessingService.processAsync(handoverAudioId);
+          }
+        });
+  }
+
+  private static AudioUrlType parseAudioUrlType(Object value, String audioUrl) {
+    if (value != null) {
+      try {
+        return AudioUrlType.valueOf(value.toString().trim().toUpperCase());
+      } catch (IllegalArgumentException ignored) {
+        // fall through to URL heuristic
+      }
+    }
+    if (audioUrl != null
+        && (audioUrl.startsWith("file://")
+            || audioUrl.startsWith("content://")
+            || audioUrl.startsWith("pending://"))) {
+      return AudioUrlType.LOCAL;
+    }
+    return AudioUrlType.REMOTE;
+  }
+
+  private static AudioProcessingStatus parseAudioProcessingStatus(Object value) {
+    if (value == null) {
+      return AudioProcessingStatus.PENDING;
+    }
+    try {
+      return AudioProcessingStatus.valueOf(value.toString().trim().toUpperCase());
+    } catch (IllegalArgumentException e) {
+      return AudioProcessingStatus.PENDING;
     }
   }
 
