@@ -1,6 +1,7 @@
 package com.oreodoble.kedeia_backend.exception;
 
 import com.oreodoble.kedeia_backend.payload.ApiResponse;
+import com.oreodoble.kedeia_backend.sync.SyncConflictException;
 import java.util.HashMap;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -24,6 +25,19 @@ import org.springframework.web.server.ResponseStatusException;
 public class GlobalExceptionHandler {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+  @ExceptionHandler({IllegalArgumentException.class, java.time.DateTimeException.class})
+  public ResponseEntity<ApiResponse<Void>> handleInvalidValue(Exception ex) {
+    return ResponseEntity.badRequest()
+        .body(ApiResponse.error(HttpStatus.BAD_REQUEST, "Hay un valor no válido en la solicitud."));
+  }
+
+  @ExceptionHandler(SyncConflictException.class)
+  public ResponseEntity<ApiResponse<Map<String, Object>>> handleSyncConflict(
+      SyncConflictException ex) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ApiResponse.error(409, ex.getMessage(), Map.of("conflicts", ex.getConflicts())));
+  }
 
   @ExceptionHandler(MethodArgumentNotValidException.class)
   public ResponseEntity<ApiResponse<Map<String, String>>> handleValidation(
