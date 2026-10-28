@@ -13,6 +13,8 @@ import com.oreodoble.kedeia_backend.model.Routine;
 import com.oreodoble.kedeia_backend.model.User;
 import com.oreodoble.kedeia_backend.model.VitalSign;
 import com.oreodoble.kedeia_backend.model.enums.AssignmentStatus;
+import com.oreodoble.kedeia_backend.model.enums.AudioProcessingStatus;
+import com.oreodoble.kedeia_backend.model.enums.AudioUrlType;
 import com.oreodoble.kedeia_backend.model.enums.IncidentSeverity;
 import com.oreodoble.kedeia_backend.model.enums.IncidentType;
 import com.oreodoble.kedeia_backend.model.enums.MedicationFormat;
@@ -144,63 +146,245 @@ public class DatabaseSeeder implements CommandLineRunner {
 
   private static final List<MedicationSeed> MEDICATIONS =
       List.of(
-          /* 0 */ new MedicationSeed("Paracetamol", "Paracetamol 1g", MedicationFormat.PILL, "1",
-              "comprimido", 8, LocalTime.of(8, 0), false,
+          /* 0 */ new MedicationSeed(
+              "Paracetamol",
+              "Paracetamol 1g",
+              MedicationFormat.PILL,
+              "1",
+              "comprimido",
+              8,
+              LocalTime.of(8, 0),
+              false,
               "Tomar con las comidas si presenta dolor o fiebre"),
-          /* 1 */ new MedicationSeed("Omeprazol", "Omeprazol 20mg", MedicationFormat.PILL, "1",
-              "cápsula", 24, LocalTime.of(7, 30), true,
+          /* 1 */ new MedicationSeed(
+              "Omeprazol",
+              "Omeprazol 20mg",
+              MedicationFormat.PILL,
+              "1",
+              "cápsula",
+              24,
+              LocalTime.of(7, 30),
+              true,
               "En ayunas, 30 minutos antes del desayuno"),
-          /* 2 */ new MedicationSeed("Enalapril", "Enalapril maleato 10mg", MedicationFormat.PILL,
-              "1", "comprimido", 12, LocalTime.of(9, 0), true,
+          /* 2 */ new MedicationSeed(
+              "Enalapril",
+              "Enalapril maleato 10mg",
+              MedicationFormat.PILL,
+              "1",
+              "comprimido",
+              12,
+              LocalTime.of(9, 0),
+              true,
               "Controlar la tensión arterial antes de la toma"),
-          /* 3 */ new MedicationSeed("Metformina", "Metformina 850mg", MedicationFormat.PILL, "1",
-              "comprimido", 12, LocalTime.of(8, 30), true, "Con el desayuno y la cena"),
-          /* 4 */ new MedicationSeed("Atorvastatina", "Atorvastatina 20mg", MedicationFormat.PILL,
-              "1", "comprimido", 24, LocalTime.of(21, 0), true, "Tomar por la noche"),
-          /* 5 */ new MedicationSeed("Sintrom", "Acenocumarol 4mg", MedicationFormat.PILL, "0.5",
-              "comprimido", 24, LocalTime.of(19, 0), true,
+          /* 3 */ new MedicationSeed(
+              "Metformina",
+              "Metformina 850mg",
+              MedicationFormat.PILL,
+              "1",
+              "comprimido",
+              12,
+              LocalTime.of(8, 30),
+              true,
+              "Con el desayuno y la cena"),
+          /* 4 */ new MedicationSeed(
+              "Atorvastatina",
+              "Atorvastatina 20mg",
+              MedicationFormat.PILL,
+              "1",
+              "comprimido",
+              24,
+              LocalTime.of(21, 0),
+              true,
+              "Tomar por la noche"),
+          /* 5 */ new MedicationSeed(
+              "Sintrom",
+              "Acenocumarol 4mg",
+              MedicationFormat.PILL,
+              "0.5",
+              "comprimido",
+              24,
+              LocalTime.of(19, 0),
+              true,
               "Dosis según último control de INR. No tomar con antiinflamatorios"),
-          /* 6 */ new MedicationSeed("Lantus", "Insulina glargina 100 UI/ml",
-              MedicationFormat.INJECTION, "18", "UI", 24, LocalTime.of(22, 0), true,
+          /* 6 */ new MedicationSeed(
+              "Lantus",
+              "Insulina glargina 100 UI/ml",
+              MedicationFormat.INJECTION,
+              "18",
+              "UI",
+              24,
+              LocalTime.of(22, 0),
+              true,
               "Rotar la zona de punción. Medir glucosa antes de administrar"),
-          /* 7 */ new MedicationSeed("Lorazepam", "Lorazepam 1mg", MedicationFormat.PILL, "1",
-              "comprimido", 24, LocalTime.of(22, 30), true, "Antes de dormir"),
-          /* 8 */ new MedicationSeed("Duphalac", "Lactulosa 10g/15ml", MedicationFormat.LIQUID,
-              "15", "ml", 24, LocalTime.of(8, 0), true, "Diluir en agua o zumo"),
-          /* 9 */ new MedicationSeed("Xalatan", "Latanoprost 0,005%", MedicationFormat.DROPS, "1",
-              "gota", 24, LocalTime.of(21, 30), true, "Una gota en cada ojo por la noche"),
-          /* 10 */ new MedicationSeed("Furosemida", "Furosemida 40mg", MedicationFormat.PILL, "1",
-              "comprimido", 24, LocalTime.of(9, 0), true,
+          /* 7 */ new MedicationSeed(
+              "Lorazepam",
+              "Lorazepam 1mg",
+              MedicationFormat.PILL,
+              "1",
+              "comprimido",
+              24,
+              LocalTime.of(22, 30),
+              true,
+              "Antes de dormir"),
+          /* 8 */ new MedicationSeed(
+              "Duphalac",
+              "Lactulosa 10g/15ml",
+              MedicationFormat.LIQUID,
+              "15",
+              "ml",
+              24,
+              LocalTime.of(8, 0),
+              true,
+              "Diluir en agua o zumo"),
+          /* 9 */ new MedicationSeed(
+              "Xalatan",
+              "Latanoprost 0,005%",
+              MedicationFormat.DROPS,
+              "1",
+              "gota",
+              24,
+              LocalTime.of(21, 30),
+              true,
+              "Una gota en cada ojo por la noche"),
+          /* 10 */ new MedicationSeed(
+              "Furosemida",
+              "Furosemida 40mg",
+              MedicationFormat.PILL,
+              "1",
+              "comprimido",
+              24,
+              LocalTime.of(9, 0),
+              true,
               "Por la mañana para evitar levantarse por la noche"),
-          /* 11 */ new MedicationSeed("Adiro", "Ácido acetilsalicílico 100mg",
-              MedicationFormat.PILL, "1", "comprimido", 24, LocalTime.of(14, 0), true,
+          /* 11 */ new MedicationSeed(
+              "Adiro",
+              "Ácido acetilsalicílico 100mg",
+              MedicationFormat.PILL,
+              "1",
+              "comprimido",
+              24,
+              LocalTime.of(14, 0),
+              true,
               "Tomar después de comer"),
-          /* 12 */ new MedicationSeed("Donepezilo", "Donepezilo 10mg", MedicationFormat.PILL, "1",
-              "comprimido", 24, LocalTime.of(21, 0), true, "Antes de acostarse"),
-          /* 13 */ new MedicationSeed("Eutirox", "Levotiroxina 75mcg", MedicationFormat.PILL, "1",
-              "comprimido", 24, LocalTime.of(7, 0), true, "En ayunas con un vaso de agua"),
-          /* 14 */ new MedicationSeed("Sertralina", "Sertralina 50mg", MedicationFormat.PILL, "1",
-              "comprimido", 24, LocalTime.of(9, 0), true, "Con el desayuno"),
-          /* 15 */ new MedicationSeed("Adolonta", "Tramadol 100mg/ml", MedicationFormat.DROPS,
-              "20", "gotas", 8, LocalTime.of(8, 0), false,
+          /* 12 */ new MedicationSeed(
+              "Donepezilo",
+              "Donepezilo 10mg",
+              MedicationFormat.PILL,
+              "1",
+              "comprimido",
+              24,
+              LocalTime.of(21, 0),
+              true,
+              "Antes de acostarse"),
+          /* 13 */ new MedicationSeed(
+              "Eutirox",
+              "Levotiroxina 75mcg",
+              MedicationFormat.PILL,
+              "1",
+              "comprimido",
+              24,
+              LocalTime.of(7, 0),
+              true,
+              "En ayunas con un vaso de agua"),
+          /* 14 */ new MedicationSeed(
+              "Sertralina",
+              "Sertralina 50mg",
+              MedicationFormat.PILL,
+              "1",
+              "comprimido",
+              24,
+              LocalTime.of(9, 0),
+              true,
+              "Con el desayuno"),
+          /* 15 */ new MedicationSeed(
+              "Adolonta",
+              "Tramadol 100mg/ml",
+              MedicationFormat.DROPS,
+              "20",
+              "gotas",
+              8,
+              LocalTime.of(8, 0),
+              false,
               "Solo si dolor intenso. Vigilar somnolencia"),
-          /* 16 */ new MedicationSeed("Hidroferol", "Calcifediol 0,266mg", MedicationFormat.LIQUID,
-              "1", "ampolla", 168, LocalTime.of(10, 0), true, "Una ampolla a la semana"),
-          /* 17 */ new MedicationSeed("Clexane", "Enoxaparina 40mg", MedicationFormat.INJECTION,
-              "1", "jeringa", 24, LocalTime.of(20, 0), false,
+          /* 16 */ new MedicationSeed(
+              "Hidroferol",
+              "Calcifediol 0,266mg",
+              MedicationFormat.LIQUID,
+              "1",
+              "ampolla",
+              168,
+              LocalTime.of(10, 0),
+              true,
+              "Una ampolla a la semana"),
+          /* 17 */ new MedicationSeed(
+              "Clexane",
+              "Enoxaparina 40mg",
+              MedicationFormat.INJECTION,
+              "1",
+              "jeringa",
+              24,
+              LocalTime.of(20, 0),
+              false,
               "Inyección subcutánea en el abdomen"),
-          /* 18 */ new MedicationSeed("Bisoprolol", "Bisoprolol 5mg", MedicationFormat.PILL, "1",
-              "comprimido", 24, LocalTime.of(8, 0), true, "No suspender bruscamente"),
-          /* 19 */ new MedicationSeed("Quetiapina", "Quetiapina 25mg", MedicationFormat.PILL, "1",
-              "comprimido", 24, LocalTime.of(21, 30), true, "Por la noche si hay agitación"),
-          /* 20 */ new MedicationSeed("Gabapentina", "Gabapentina 300mg", MedicationFormat.PILL,
-              "1", "cápsula", 8, LocalTime.of(8, 0), true, "Puede causar mareo"),
-          /* 21 */ new MedicationSeed("Tamsulosina", "Tamsulosina 0,4mg", MedicationFormat.PILL,
-              "1", "cápsula", 24, LocalTime.of(13, 30), true, "Después de la comida"),
-          /* 22 */ new MedicationSeed("Movicol", "Macrogol 13,8g", MedicationFormat.LIQUID, "1",
-              "sobre", 24, LocalTime.of(9, 30), false, "Disolver en 125 ml de agua"),
-          /* 23 */ new MedicationSeed("Colircusí Tobramicina", "Tobramicina 0,3%",
-              MedicationFormat.DROPS, "2", "gotas", 6, LocalTime.of(8, 0), false,
+          /* 18 */ new MedicationSeed(
+              "Bisoprolol",
+              "Bisoprolol 5mg",
+              MedicationFormat.PILL,
+              "1",
+              "comprimido",
+              24,
+              LocalTime.of(8, 0),
+              true,
+              "No suspender bruscamente"),
+          /* 19 */ new MedicationSeed(
+              "Quetiapina",
+              "Quetiapina 25mg",
+              MedicationFormat.PILL,
+              "1",
+              "comprimido",
+              24,
+              LocalTime.of(21, 30),
+              true,
+              "Por la noche si hay agitación"),
+          /* 20 */ new MedicationSeed(
+              "Gabapentina",
+              "Gabapentina 300mg",
+              MedicationFormat.PILL,
+              "1",
+              "cápsula",
+              8,
+              LocalTime.of(8, 0),
+              true,
+              "Puede causar mareo"),
+          /* 21 */ new MedicationSeed(
+              "Tamsulosina",
+              "Tamsulosina 0,4mg",
+              MedicationFormat.PILL,
+              "1",
+              "cápsula",
+              24,
+              LocalTime.of(13, 30),
+              true,
+              "Después de la comida"),
+          /* 22 */ new MedicationSeed(
+              "Movicol",
+              "Macrogol 13,8g",
+              MedicationFormat.LIQUID,
+              "1",
+              "sobre",
+              24,
+              LocalTime.of(9, 30),
+              false,
+              "Disolver en 125 ml de agua"),
+          /* 23 */ new MedicationSeed(
+              "Colircusí Tobramicina",
+              "Tobramicina 0,3%",
+              MedicationFormat.DROPS,
+              "2",
+              "gotas",
+              6,
+              LocalTime.of(8, 0),
+              false,
               "Ojo derecho durante 7 días"));
 
   /** Índices de medicamentos que implican diabetes (Metformina, Lantus). */
@@ -208,143 +392,397 @@ public class DatabaseSeeder implements CommandLineRunner {
 
   private static final List<RoutineSeed> ROUTINES =
       List.of(
-          /* 0 */ new RoutineSeed("Aseo personal",
-              "Ducha asistida, hidratación de la piel e higiene bucal", RoutineRecurrence.DAILY,
+          /* 0 */ new RoutineSeed(
+              "Aseo personal",
+              "Ducha asistida, hidratación de la piel e higiene bucal",
+              RoutineRecurrence.DAILY,
               LocalTime.of(8, 30)),
-          /* 1 */ new RoutineSeed("Paseo matutino", "Paseo de 30 minutos por el parque",
-              RoutineRecurrence.DAILY, LocalTime.of(10, 30)),
-          /* 2 */ new RoutineSeed("Ejercicios de movilidad",
-              "Tabla de ejercicios de brazos y piernas en sedestación", RoutineRecurrence.DAILY,
+          /* 1 */ new RoutineSeed(
+              "Paseo matutino",
+              "Paseo de 30 minutos por el parque",
+              RoutineRecurrence.DAILY,
+              LocalTime.of(10, 30)),
+          /* 2 */ new RoutineSeed(
+              "Ejercicios de movilidad",
+              "Tabla de ejercicios de brazos y piernas en sedestación",
+              RoutineRecurrence.DAILY,
               LocalTime.of(11, 30)),
-          /* 3 */ new RoutineSeed("Comida supervisada",
-              "Supervisar la ingesta. Dieta blanda y baja en sal", RoutineRecurrence.DAILY,
+          /* 3 */ new RoutineSeed(
+              "Comida supervisada",
+              "Supervisar la ingesta. Dieta blanda y baja en sal",
+              RoutineRecurrence.DAILY,
               LocalTime.of(13, 30)),
-          /* 4 */ new RoutineSeed("Siesta y cambio postural",
-              "Acostar y cambiar de postura para prevenir úlceras", RoutineRecurrence.DAILY,
+          /* 4 */ new RoutineSeed(
+              "Siesta y cambio postural",
+              "Acostar y cambiar de postura para prevenir úlceras",
+              RoutineRecurrence.DAILY,
               LocalTime.of(15, 30)),
-          /* 5 */ new RoutineSeed("Control de hidratación",
-              "Ofrecer al menos 1,5 L de agua repartidos durante el día", RoutineRecurrence.DAILY,
+          /* 5 */ new RoutineSeed(
+              "Control de hidratación",
+              "Ofrecer al menos 1,5 L de agua repartidos durante el día",
+              RoutineRecurrence.DAILY,
               LocalTime.of(16, 30)),
-          /* 6 */ new RoutineSeed("Estimulación cognitiva",
+          /* 6 */ new RoutineSeed(
+              "Estimulación cognitiva",
               "Sopas de letras, ejercicios de memoria y álbum de fotos familiares",
-              RoutineRecurrence.DAILY, LocalTime.of(17, 0)),
-          /* 7 */ new RoutineSeed("Videollamada con la familia",
+              RoutineRecurrence.DAILY,
+              LocalTime.of(17, 0)),
+          /* 7 */ new RoutineSeed(
+              "Videollamada con la familia",
               "Ayudar a conectar la tablet para hablar con hijos y nietos",
-              RoutineRecurrence.DAILY, LocalTime.of(19, 0)),
-          /* 8 */ new RoutineSeed("Cena ligera", "Cena temprana: crema de verduras y pescado",
-              RoutineRecurrence.DAILY, LocalTime.of(20, 30)),
-          /* 9 */ new RoutineSeed("Baño completo y cuidado de pies",
-              "Baño completo, corte de uñas e hidratación de pies", RoutineRecurrence.WEEKLY,
+              RoutineRecurrence.DAILY,
+              LocalTime.of(19, 0)),
+          /* 8 */ new RoutineSeed(
+              "Cena ligera",
+              "Cena temprana: crema de verduras y pescado",
+              RoutineRecurrence.DAILY,
+              LocalTime.of(20, 30)),
+          /* 9 */ new RoutineSeed(
+              "Baño completo y cuidado de pies",
+              "Baño completo, corte de uñas e hidratación de pies",
+              RoutineRecurrence.WEEKLY,
               LocalTime.of(10, 0)),
-          /* 10 */ new RoutineSeed("Fisioterapia a domicilio",
+          /* 10 */ new RoutineSeed(
+              "Fisioterapia a domicilio",
               "Sesión con el fisioterapeuta. Preparar espacio y ropa cómoda",
-              RoutineRecurrence.WEEKLY, LocalTime.of(12, 0)),
-          /* 11 */ new RoutineSeed("Preparar pastillero semanal",
+              RoutineRecurrence.WEEKLY,
+              LocalTime.of(12, 0)),
+          /* 11 */ new RoutineSeed(
+              "Preparar pastillero semanal",
               "Rellenar el pastillero y revisar existencias de medicación",
-              RoutineRecurrence.WEEKLY, LocalTime.of(20, 0)),
-          /* 12 */ new RoutineSeed("Centro de día", "Traslado y recogida del centro de día",
-              RoutineRecurrence.CUSTOM, LocalTime.of(9, 30)),
-          /* 13 */ new RoutineSeed("Taller de musicoterapia",
-              "Acompañar al taller de música del centro cívico", RoutineRecurrence.CUSTOM,
+              RoutineRecurrence.WEEKLY,
+              LocalTime.of(20, 0)),
+          /* 12 */ new RoutineSeed(
+              "Centro de día",
+              "Traslado y recogida del centro de día",
+              RoutineRecurrence.CUSTOM,
+              LocalTime.of(9, 30)),
+          /* 13 */ new RoutineSeed(
+              "Taller de musicoterapia",
+              "Acompañar al taller de música del centro cívico",
+              RoutineRecurrence.CUSTOM,
               LocalTime.of(17, 30)),
-          /* 14 */ new RoutineSeed("Control de glucemia capilar",
-              "Medir glucosa antes del desayuno y anotar el valor", RoutineRecurrence.DAILY,
+          /* 14 */ new RoutineSeed(
+              "Control de glucemia capilar",
+              "Medir glucosa antes del desayuno y anotar el valor",
+              RoutineRecurrence.DAILY,
               LocalTime.of(8, 0)));
 
   private static final List<ElderlySeed> ELDERLY =
       List.of(
-          new ElderlySeed("Don Manuel", "García", LocalDate.of(1945, 5, 20), "O+", "Penicilina",
-              0, new int[] {0, 1}, 6, new int[] {0, 2, 4, 11}, new int[] {0, 1, 3, 6, 8, 9}),
-          new ElderlySeed("Carmen", "García", LocalDate.of(1947, 11, 2), "A+", null,
-              0, new int[] {0, 3}, -1, new int[] {1, 13, 9, 16}, new int[] {0, 2, 5, 7, 13}),
-          new ElderlySeed("Josefa", "López", LocalDate.of(1938, 3, 14), "B+",
-              "Ácido acetilsalicílico", 1, new int[] {1, 2, 11}, 4, new int[] {12, 19, 7, 8},
+          new ElderlySeed(
+              "Don Manuel",
+              "García",
+              LocalDate.of(1945, 5, 20),
+              "O+",
+              "Penicilina",
+              0,
+              new int[] {0, 1},
+              6,
+              new int[] {0, 2, 4, 11},
+              new int[] {0, 1, 3, 6, 8, 9}),
+          new ElderlySeed(
+              "Carmen",
+              "García",
+              LocalDate.of(1947, 11, 2),
+              "A+",
+              null,
+              0,
+              new int[] {0, 3},
+              -1,
+              new int[] {1, 13, 9, 16},
+              new int[] {0, 2, 5, 7, 13}),
+          new ElderlySeed(
+              "Josefa",
+              "López",
+              LocalDate.of(1938, 3, 14),
+              "B+",
+              "Ácido acetilsalicílico",
+              1,
+              new int[] {1, 2, 11},
+              4,
+              new int[] {12, 19, 7, 8},
               new int[] {0, 3, 4, 6, 7, 12, 11}),
-          new ElderlySeed("Antonio", "Sánchez", LocalDate.of(1941, 8, 30), "A-", "Sulfamidas",
-              2, new int[] {2, 4}, -1, new int[] {3, 6, 4, 2}, new int[] {14, 0, 1, 3, 10, 8}),
-          new ElderlySeed("Dolores", "Romero", LocalDate.of(1936, 12, 5), "O-", "Látex, marisco",
-              3, new int[] {3, 5}, 7, new int[] {5, 10, 18, 1}, new int[] {0, 4, 5, 9, 11}),
-          new ElderlySeed("Francisco", "Navarro", LocalDate.of(1943, 2, 18), "AB+", null,
-              4, new int[] {4, 6}, -1, new int[] {20, 15, 21, 22}, new int[] {1, 2, 10, 6, 7}),
-          new ElderlySeed("Pilar", "Torres", LocalDate.of(1939, 7, 9), "A+", "Ibuprofeno",
-              5, new int[] {5, 7, 8}, -1, new int[] {12, 14, 1, 8}, new int[] {0, 6, 12, 13, 3}),
-          new ElderlySeed("José", "Ruiz", LocalDate.of(1944, 10, 25), "O+", null,
-              6, new int[] {6, 9}, 2, new int[] {2, 3, 10, 11, 4}, new int[] {14, 1, 3, 5, 8}),
-          new ElderlySeed("Teresa", "Molina", LocalDate.of(1933, 4, 1), "B-", "Penicilina, yodo",
-              7, new int[] {7, 10}, -1, new int[] {17, 0, 1, 23}, new int[] {0, 4, 5, 9, 11}),
-          new ElderlySeed("Ramón", "López", LocalDate.of(1940, 9, 12), "A+", null,
-              1, new int[] {8, 11}, -1, new int[] {18, 5, 10, 21}, new int[] {1, 2, 7, 10}),
-          new ElderlySeed("Concepción", "Sánchez", LocalDate.of(1935, 6, 21), "O+", "Codeína",
-              2, new int[] {9, 10}, 0, new int[] {13, 7, 9, 8}, new int[] {0, 3, 6, 9}),
-          new ElderlySeed("Luis", "Romero", LocalDate.of(1946, 1, 30), "A-", null,
-              3, new int[] {10, 11}, -1, new int[] {3, 4, 2, 14}, new int[] {14, 1, 2, 7, 8}),
-          new ElderlySeed("Mercedes", "Navarro", LocalDate.of(1942, 5, 17), "B+", "Metamizol",
-              4, new int[] {11, 1}, -1, new int[] {12, 19, 1, 16}, new int[] {0, 4, 6, 12}),
-          new ElderlySeed("Ángel", "Torres", LocalDate.of(1937, 12, 24), "O-", null,
-              5, new int[] {0, 8}, 5, new int[] {6, 3, 4, 17}, new int[] {14, 0, 3, 10, 11}),
-          new ElderlySeed("Isabel", "Ruiz", LocalDate.of(1948, 8, 8), "AB-", "Lactosa",
-              6, new int[] {2, 9}, -1, new int[] {14, 13, 20, 0}, new int[] {1, 2, 5, 7, 13}));
+          new ElderlySeed(
+              "Antonio",
+              "Sánchez",
+              LocalDate.of(1941, 8, 30),
+              "A-",
+              "Sulfamidas",
+              2,
+              new int[] {2, 4},
+              -1,
+              new int[] {3, 6, 4, 2},
+              new int[] {14, 0, 1, 3, 10, 8}),
+          new ElderlySeed(
+              "Dolores",
+              "Romero",
+              LocalDate.of(1936, 12, 5),
+              "O-",
+              "Látex, marisco",
+              3,
+              new int[] {3, 5},
+              7,
+              new int[] {5, 10, 18, 1},
+              new int[] {0, 4, 5, 9, 11}),
+          new ElderlySeed(
+              "Francisco",
+              "Navarro",
+              LocalDate.of(1943, 2, 18),
+              "AB+",
+              null,
+              4,
+              new int[] {4, 6},
+              -1,
+              new int[] {20, 15, 21, 22},
+              new int[] {1, 2, 10, 6, 7}),
+          new ElderlySeed(
+              "Pilar",
+              "Torres",
+              LocalDate.of(1939, 7, 9),
+              "A+",
+              "Ibuprofeno",
+              5,
+              new int[] {5, 7, 8},
+              -1,
+              new int[] {12, 14, 1, 8},
+              new int[] {0, 6, 12, 13, 3}),
+          new ElderlySeed(
+              "José",
+              "Ruiz",
+              LocalDate.of(1944, 10, 25),
+              "O+",
+              null,
+              6,
+              new int[] {6, 9},
+              2,
+              new int[] {2, 3, 10, 11, 4},
+              new int[] {14, 1, 3, 5, 8}),
+          new ElderlySeed(
+              "Teresa",
+              "Molina",
+              LocalDate.of(1933, 4, 1),
+              "B-",
+              "Penicilina, yodo",
+              7,
+              new int[] {7, 10},
+              -1,
+              new int[] {17, 0, 1, 23},
+              new int[] {0, 4, 5, 9, 11}),
+          new ElderlySeed(
+              "Ramón",
+              "López",
+              LocalDate.of(1940, 9, 12),
+              "A+",
+              null,
+              1,
+              new int[] {8, 11},
+              -1,
+              new int[] {18, 5, 10, 21},
+              new int[] {1, 2, 7, 10}),
+          new ElderlySeed(
+              "Concepción",
+              "Sánchez",
+              LocalDate.of(1935, 6, 21),
+              "O+",
+              "Codeína",
+              2,
+              new int[] {9, 10},
+              0,
+              new int[] {13, 7, 9, 8},
+              new int[] {0, 3, 6, 9}),
+          new ElderlySeed(
+              "Luis",
+              "Romero",
+              LocalDate.of(1946, 1, 30),
+              "A-",
+              null,
+              3,
+              new int[] {10, 11},
+              -1,
+              new int[] {3, 4, 2, 14},
+              new int[] {14, 1, 2, 7, 8}),
+          new ElderlySeed(
+              "Mercedes",
+              "Navarro",
+              LocalDate.of(1942, 5, 17),
+              "B+",
+              "Metamizol",
+              4,
+              new int[] {11, 1},
+              -1,
+              new int[] {12, 19, 1, 16},
+              new int[] {0, 4, 6, 12}),
+          new ElderlySeed(
+              "Ángel",
+              "Torres",
+              LocalDate.of(1937, 12, 24),
+              "O-",
+              null,
+              5,
+              new int[] {0, 8},
+              5,
+              new int[] {6, 3, 4, 17},
+              new int[] {14, 0, 3, 10, 11}),
+          new ElderlySeed(
+              "Isabel",
+              "Ruiz",
+              LocalDate.of(1948, 8, 8),
+              "AB-",
+              "Lactosa",
+              6,
+              new int[] {2, 9},
+              -1,
+              new int[] {14, 13, 20, 0},
+              new int[] {1, 2, 5, 7, 13}));
 
   private static final List<IncidentSeed> INCIDENTS =
       List.of(
-          new IncidentSeed(IncidentType.FALL, IncidentSeverity.HIGH, true, false,
+          new IncidentSeed(
+              IncidentType.FALL,
+              IncidentSeverity.HIGH,
+              true,
+              false,
               "Caída en el baño al salir de la ducha. Hematoma en cadera izquierda; se traslada a"
                   + " urgencias para radiografía."),
-          new IncidentSeed(IncidentType.FALL, IncidentSeverity.MEDIUM, false, false,
+          new IncidentSeed(
+              IncidentType.FALL,
+              IncidentSeverity.MEDIUM,
+              false,
+              false,
               "Resbalón en el pasillo de madrugada al ir al baño. Sin lesiones aparentes, se"
                   + " revisa la movilidad."),
-          new IncidentSeed(IncidentType.FALL, IncidentSeverity.LOW, false, false,
+          new IncidentSeed(
+              IncidentType.FALL,
+              IncidentSeverity.LOW,
+              false,
+              false,
               "Se sienta de golpe en el suelo al intentar levantarse del sofá. Sin golpe ni"
                   + " dolor."),
-          new IncidentSeed(IncidentType.BEHAVIORAL_CHANGE, IncidentSeverity.MEDIUM, false, false,
+          new IncidentSeed(
+              IncidentType.BEHAVIORAL_CHANGE,
+              IncidentSeverity.MEDIUM,
+              false,
+              false,
               "Episodio de desorientación al atardecer, no reconoce la casa. Se calma tras 40"
                   + " minutos con música."),
-          new IncidentSeed(IncidentType.BEHAVIORAL_CHANGE, IncidentSeverity.LOW, false, false,
+          new IncidentSeed(
+              IncidentType.BEHAVIORAL_CHANGE,
+              IncidentSeverity.LOW,
+              false,
+              false,
               "Más irritable de lo habitual. Rechaza la comida del mediodía."),
-          new IncidentSeed(IncidentType.BEHAVIORAL_CHANGE, IncidentSeverity.HIGH, true, false,
+          new IncidentSeed(
+              IncidentType.BEHAVIORAL_CHANGE,
+              IncidentSeverity.HIGH,
+              true,
+              false,
               "Agitación nocturna intensa con intento de salir de casa a las 3:00. Se avisa al"
                   + " médico de guardia."),
-          new IncidentSeed(IncidentType.MEDICAL_SITUATION, IncidentSeverity.CRITICAL, true, false,
+          new IncidentSeed(
+              IncidentType.MEDICAL_SITUATION,
+              IncidentSeverity.CRITICAL,
+              true,
+              false,
               "Dolor torácico opresivo y sudoración. Se llama al 112 y se traslada al hospital."),
-          new IncidentSeed(IncidentType.MEDICAL_SITUATION, IncidentSeverity.HIGH, true, false,
+          new IncidentSeed(
+              IncidentType.MEDICAL_SITUATION,
+              IncidentSeverity.HIGH,
+              true,
+              false,
               "Fiebre de 38,7 ºC y tos productiva. Se contacta con el centro de salud."),
-          new IncidentSeed(IncidentType.MEDICAL_SITUATION, IncidentSeverity.MEDIUM, false, true,
+          new IncidentSeed(
+              IncidentType.MEDICAL_SITUATION,
+              IncidentSeverity.MEDIUM,
+              false,
+              true,
               "Hipoglucemia leve (62 mg/dl) antes de la comida. Se administra zumo y se recupera"
                   + " en 15 minutos."),
-          new IncidentSeed(IncidentType.MEDICAL_SITUATION, IncidentSeverity.MEDIUM, true, false,
+          new IncidentSeed(
+              IncidentType.MEDICAL_SITUATION,
+              IncidentSeverity.MEDIUM,
+              true,
+              false,
               "Tensión arterial elevada (175/100) mantenida durante la mañana. Se consulta con"
                   + " enfermería."),
-          new IncidentSeed(IncidentType.MEDICAL_SITUATION, IncidentSeverity.LOW, false, false,
+          new IncidentSeed(
+              IncidentType.MEDICAL_SITUATION,
+              IncidentSeverity.LOW,
+              false,
+              false,
               "Pequeña herida en el antebrazo por roce con el andador. Se cura y se cubre."),
-          new IncidentSeed(IncidentType.OTHER, IncidentSeverity.LOW, false, false,
+          new IncidentSeed(
+              IncidentType.OTHER,
+              IncidentSeverity.LOW,
+              false,
+              false,
               "Sin existencias de pañales. Se avisa a la familia para reponer."),
-          new IncidentSeed(IncidentType.OTHER, IncidentSeverity.MEDIUM, false, false,
+          new IncidentSeed(
+              IncidentType.OTHER,
+              IncidentSeverity.MEDIUM,
+              false,
+              false,
               "Corte de luz durante 2 horas; la cama articulada no funcionaba. Sin"
                   + " consecuencias."),
-          new IncidentSeed(IncidentType.OTHER, IncidentSeverity.LOW, false, false,
+          new IncidentSeed(
+              IncidentType.OTHER,
+              IncidentSeverity.LOW,
+              false,
+              false,
               "Visita inesperada de un vecino que deja nervioso al usuario durante la tarde."));
 
   /** Categoría en la posición 0 y posibles notas en el resto. */
   private static final String[][] LOG_ENTRIES = {
-    {"Alimentación", "Ha comido todo el primer plato y la mitad del segundo.",
-        "Desayuno completo: café con leche y tostada con aceite.",
-        "Poco apetito, solo ha tomado el yogur.", "Ha bebido bien durante toda la tarde.",
-        "Rechaza la cena, dice que no tiene hambre."},
-    {"Sueño", "Ha dormido del tirón, unas 8 horas.",
-        "Se ha despertado dos veces para ir al baño.",
-        "Noche inquieta, ha estado hablando en sueños.", "Siesta de una hora tras la comida."},
-    {"Estado de ánimo", "Muy animado, ha contado anécdotas de su juventud.",
-        "Algo triste porque hoy no ha venido la familia.",
-        "Tranquilo y colaborador durante todo el turno.", "Se muestra apático y poco hablador."},
-    {"Higiene", "Ducha asistida sin incidencias.", "Se ha cambiado la ropa de cama.",
-        "Piel bien hidratada, sin rojeces en zonas de apoyo.",
-        "Ha rechazado el aseo de la mañana; se pospone a la tarde."},
-    {"Deposiciones", "Deposición normal por la mañana.", "Lleva dos días sin hacer de vientre.",
-        "Deposición blanda, se vigila hidratación.", "Orina con normalidad."},
-    {"Actividad", "Paseo de 20 minutos con andador.", "Ha hecho los ejercicios de movilidad.",
-        "Ha completado una sopa de letras.", "Ha preferido quedarse sentado viendo la tele."},
-    {"Visitas", "Visita de su hija por la tarde.", "Han venido los nietos a merendar.",
-        "Visita de la enfermera del centro de salud.", "Llamada larga con su hermano."}
+    {
+      "Alimentación",
+      "Ha comido todo el primer plato y la mitad del segundo.",
+      "Desayuno completo: café con leche y tostada con aceite.",
+      "Poco apetito, solo ha tomado el yogur.",
+      "Ha bebido bien durante toda la tarde.",
+      "Rechaza la cena, dice que no tiene hambre."
+    },
+    {
+      "Sueño",
+      "Ha dormido del tirón, unas 8 horas.",
+      "Se ha despertado dos veces para ir al baño.",
+      "Noche inquieta, ha estado hablando en sueños.",
+      "Siesta de una hora tras la comida."
+    },
+    {
+      "Estado de ánimo",
+      "Muy animado, ha contado anécdotas de su juventud.",
+      "Algo triste porque hoy no ha venido la familia.",
+      "Tranquilo y colaborador durante todo el turno.",
+      "Se muestra apático y poco hablador."
+    },
+    {
+      "Higiene",
+      "Ducha asistida sin incidencias.",
+      "Se ha cambiado la ropa de cama.",
+      "Piel bien hidratada, sin rojeces en zonas de apoyo.",
+      "Ha rechazado el aseo de la mañana; se pospone a la tarde."
+    },
+    {
+      "Deposiciones",
+      "Deposición normal por la mañana.",
+      "Lleva dos días sin hacer de vientre.",
+      "Deposición blanda, se vigila hidratación.",
+      "Orina con normalidad."
+    },
+    {
+      "Actividad",
+      "Paseo de 20 minutos con andador.",
+      "Ha hecho los ejercicios de movilidad.",
+      "Ha completado una sopa de letras.",
+      "Ha preferido quedarse sentado viendo la tele."
+    },
+    {
+      "Visitas",
+      "Visita de su hija por la tarde.",
+      "Han venido los nietos a merendar.",
+      "Visita de la enfermera del centro de salud.",
+      "Llamada larga con su hermano."
+    }
   };
 
   private static final List<HandoverSeed> HANDOVERS =
@@ -431,6 +869,8 @@ public class DatabaseSeeder implements CommandLineRunner {
   @Override
   @Transactional
   public void run(String... args) {
+    applyLegacyDataMigrations();
+
     Long count =
         entityManager.createQuery("SELECT COUNT(u) FROM User u", Long.class).getSingleResult();
     if (count > 0) {
@@ -463,6 +903,41 @@ public class DatabaseSeeder implements CommandLineRunner {
     System.out.println("Datos de prueba insertados con éxito:");
     counters.forEach((entity, total) -> System.out.printf("  - %-20s %d%n", entity, total));
     System.out.println("Contraseña de todos los usuarios: " + DEFAULT_PASSWORD);
+  }
+
+  private void applyLegacyDataMigrations() {
+    try {
+      // Rutinas antiguas: empiezan el día de su creación y no tienen fin.
+      entityManager
+          .createNativeQuery(
+              "UPDATE routines SET start_date = CAST(created_at AS date) "
+                  + "WHERE start_date IS NULL AND recurrence <> 'CUSTOM'")
+          .executeUpdate();
+
+      // WEEKLY antiguas sin días: el día de la semana de su creación (ISO 1 = lunes).
+      entityManager
+          .createNativeQuery(
+              "UPDATE routines SET week_days = CAST(EXTRACT(ISODOW FROM created_at) AS text) "
+                  + "WHERE recurrence = 'WEEKLY' AND (week_days IS NULL OR week_days = '')")
+          .executeUpdate();
+
+      // CUSTOM antiguas sin fechas: la fecha de su creación.
+      entityManager
+          .createNativeQuery(
+              "UPDATE routines SET specific_dates = to_char(created_at, 'YYYY-MM-DD') "
+                  + "WHERE recurrence = 'CUSTOM' AND (specific_dates IS NULL OR specific_dates = '')")
+          .executeUpdate();
+
+      // Tareas antiguas: copia del título de su rutina.
+      entityManager
+          .createNativeQuery(
+              "UPDATE daily_tasks SET title = ("
+                  + "  SELECT r.title FROM routines r WHERE r.id = daily_tasks.routine_id"
+                  + ") WHERE title IS NULL AND routine_id IS NOT NULL")
+          .executeUpdate();
+    } catch (Exception e) {
+      System.out.println("Migración de datos legados omitida o no requerida: " + e.getMessage());
+    }
   }
 
   private void seedElderly(
@@ -553,15 +1028,20 @@ public class DatabaseSeeder implements CommandLineRunner {
     // Rutinas y tareas diarias
     for (int idx : seed.routines()) {
       RoutineSeed routineSeed = ROUTINES.get(idx);
-      Routine routine =
-          save(
-              Routine.builder()
-                  .elderly(elderly)
-                  .title(routineSeed.title())
-                  .description(routineSeed.description())
-                  .recurrence(routineSeed.recurrence())
-                  .scheduledTime(routineSeed.time())
-                  .build());
+      Routine.RoutineBuilder routineBuilder =
+          Routine.builder()
+              .elderly(elderly)
+              .title(routineSeed.title())
+              .description(routineSeed.description())
+              .recurrence(routineSeed.recurrence())
+              .scheduledTime(routineSeed.time())
+              .startDate(today.minusDays(HISTORY_DAYS));
+
+      if (routineSeed.recurrence() == RoutineRecurrence.WEEKLY) {
+        routineBuilder.weekDays(String.valueOf((idx % 7) + 1));
+      }
+
+      Routine routine = save(routineBuilder.build());
 
       seedDailyTasks(elderly, routine, idx, activeCaregivers, now, today);
     }
@@ -620,6 +1100,10 @@ public class DatabaseSeeder implements CommandLineRunner {
         MedicationLog.MedicationLogBuilder log =
             MedicationLog.builder()
                 .prescription(prescription)
+                .elderly(prescription.getElderly())
+                .medication(prescription.getMedication())
+                .doseAmount(prescription.getDoseAmount())
+                .doseUnit(prescription.getDoseUnit())
                 .caregiver(pick(caregivers))
                 .scheduledTime(scheduled);
 
@@ -679,24 +1163,28 @@ public class DatabaseSeeder implements CommandLineRunner {
   private void seedIsolatedTasks(Elderly elderly, List<User> caregivers, LocalDate today) {
     // Una ya realizada en el pasado
     LocalDate pastDay = today.minusDays(1 + random.nextInt(HISTORY_DAYS));
+    String pastTask = pick(ISOLATED_TASKS);
     save(
         DailyTask.builder()
             .elderly(elderly)
             .caregiver(pick(caregivers))
+            .title(pastTask)
             .scheduledDate(pastDay)
             .status(TaskStatus.COMPLETED)
             .completedAt(pastDay.atTime(10 + random.nextInt(8), random.nextInt(60)))
-            .notes(pick(ISOLATED_TASKS))
+            .notes(pastTask)
             .build());
 
     // Dos pendientes en los próximos días
     for (int i = 0; i < 2; i++) {
+      String pendingTask = pick(ISOLATED_TASKS);
       save(
           DailyTask.builder()
               .elderly(elderly)
+              .title(pendingTask)
               .scheduledDate(today.plusDays(1 + random.nextInt(10)))
               .status(TaskStatus.PENDING)
-              .notes(pick(ISOLATED_TASKS))
+              .notes(pendingTask)
               .build());
     }
   }
@@ -724,35 +1212,84 @@ public class DatabaseSeeder implements CommandLineRunner {
       }
       User caregiver = pick(caregivers);
 
-      save(vital(elderly, caregiver, VitalSignType.BLOOD_PRESSURE,
-          gauss(base.systolic(), 8, 0), gauss(base.diastolic(), 5, 0), "mmHg", morning));
+      save(
+          vital(
+              elderly,
+              caregiver,
+              VitalSignType.BLOOD_PRESSURE,
+              gauss(base.systolic(), 8, 0),
+              gauss(base.diastolic(), 5, 0),
+              "mmHg",
+              morning));
 
-      save(vital(elderly, caregiver, VitalSignType.HEART_RATE,
-          gauss(base.heartRate(), 6, 0), null, "lpm", morning.plusMinutes(1)));
+      save(
+          vital(
+              elderly,
+              caregiver,
+              VitalSignType.HEART_RATE,
+              gauss(base.heartRate(), 6, 0),
+              null,
+              "lpm",
+              morning.plusMinutes(1)));
 
       float temperature =
           random.nextDouble() < 0.05 ? gauss(37.9f, 0.3f, 1) : gauss(36.4f, 0.25f, 1);
-      save(vital(elderly, caregiver, VitalSignType.TEMPERATURE,
-          temperature, null, "ºC", morning.plusMinutes(2)));
+      save(
+          vital(
+              elderly,
+              caregiver,
+              VitalSignType.TEMPERATURE,
+              temperature,
+              null,
+              "ºC",
+              morning.plusMinutes(2)));
 
       if (d % 2 == 0) {
-        save(vital(elderly, caregiver, VitalSignType.OXYGEN_SATURATION,
-            Math.min(100f, gauss(96f, 1.5f, 0)), null, "%", morning.plusMinutes(3)));
+        save(
+            vital(
+                elderly,
+                caregiver,
+                VitalSignType.OXYGEN_SATURATION,
+                Math.min(100f, gauss(96f, 1.5f, 0)),
+                null,
+                "%",
+                morning.plusMinutes(3)));
       }
 
       if (diabetic) {
-        save(vital(elderly, caregiver, VitalSignType.GLUCOSE,
-            gauss(base.glucose(), 20, 0), null, "mg/dl", day.atTime(7, 45)));
+        save(
+            vital(
+                elderly,
+                caregiver,
+                VitalSignType.GLUCOSE,
+                gauss(base.glucose(), 20, 0),
+                null,
+                "mg/dl",
+                day.atTime(7, 45)));
         LocalDateTime evening = day.atTime(20, 15);
         if (evening.isBefore(now)) {
-          save(vital(elderly, caregiver, VitalSignType.GLUCOSE,
-              gauss(base.glucose() + 25, 25, 0), null, "mg/dl", evening));
+          save(
+              vital(
+                  elderly,
+                  caregiver,
+                  VitalSignType.GLUCOSE,
+                  gauss(base.glucose() + 25, 25, 0),
+                  null,
+                  "mg/dl",
+                  evening));
         }
       }
 
       if (d % 7 == 0) {
-        save(vital(elderly, caregiver, VitalSignType.WEIGHT,
-            gauss(base.weight(), 0.4f, 1), null, "kg", morning.plusMinutes(5)));
+        save(
+            vital(
+                elderly,
+                caregiver,
+                VitalSignType.WEIGHT,
+                gauss(base.weight(), 0.4f, 1),
+                null,
+                "kg",
+                morning.plusMinutes(5)));
       }
     }
   }
@@ -796,9 +1333,7 @@ public class DatabaseSeeder implements CommandLineRunner {
         String note = category[1 + random.nextInt(category.length - 1)];
         String transcript =
             random.nextDouble() < 0.3
-                ? "Vale, apunto que "
-                    + Character.toLowerCase(note.charAt(0))
-                    + note.substring(1)
+                ? "Vale, apunto que " + Character.toLowerCase(note.charAt(0)) + note.substring(1)
                 : null;
 
         save(
@@ -829,6 +1364,8 @@ public class DatabaseSeeder implements CommandLineRunner {
               .caregiver(pick(caregivers))
               .audioUrl(
                   "https://storage.kedeia.com/handovers/" + elderly.getId() + "/" + day + ".m4a")
+              .urlType(AudioUrlType.REMOTE)
+              .processingStatus(AudioProcessingStatus.COMPLETED)
               .transcriptionText(seed.transcription())
               .extractedTags(seed.tags())
               .recordedAt(recordedAt)
@@ -843,12 +1380,13 @@ public class DatabaseSeeder implements CommandLineRunner {
   private boolean occursOn(RoutineRecurrence recurrence, LocalDate day, int routineIndex) {
     return switch (recurrence) {
       case DAILY -> true;
-      // Cada rutina semanal cae en un día distinto de la semana
+        // Cada rutina semanal cae en un día distinto de la semana
       case WEEKLY -> day.getDayOfWeek().getValue() == (routineIndex % 7) + 1;
-      // Rutinas personalizadas: lunes, miércoles y viernes
-      case CUSTOM -> day.getDayOfWeek() == DayOfWeek.MONDAY
-          || day.getDayOfWeek() == DayOfWeek.WEDNESDAY
-          || day.getDayOfWeek() == DayOfWeek.FRIDAY;
+        // Rutinas personalizadas: lunes, miércoles y viernes
+      case CUSTOM ->
+          day.getDayOfWeek() == DayOfWeek.MONDAY
+              || day.getDayOfWeek() == DayOfWeek.WEDNESDAY
+              || day.getDayOfWeek() == DayOfWeek.FRIDAY;
       case MONTHLY -> day.getDayOfMonth() == (routineIndex % 28) + 1;
     };
   }
