@@ -84,8 +84,7 @@ public class AuthService {
             .orElseThrow(
                 () -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Usuario no válido"));
 
-    refreshTokenRepository.revokeAllActiveByUserId(
-        user.getId(), LocalDateTime.now(ZoneOffset.UTC));
+    refreshTokenRepository.revokeAllActiveByUserId(user.getId(), LocalDateTime.now(ZoneOffset.UTC));
     return issueTokensForUser(user);
   }
 
