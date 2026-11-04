@@ -2,6 +2,8 @@ package com.oreodoble.kedeia_backend.auth;
 
 import com.oreodoble.kedeia_backend.auth.dto.AuthResponse;
 import com.oreodoble.kedeia_backend.auth.dto.LoginRequest;
+import com.oreodoble.kedeia_backend.auth.dto.LogoutRequest;
+import com.oreodoble.kedeia_backend.auth.dto.RefreshTokenRequest;
 import com.oreodoble.kedeia_backend.auth.dto.RegisterRequest;
 import com.oreodoble.kedeia_backend.payload.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -18,7 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/auth")
 @RequiredArgsConstructor
-@Tag(name = "Auth", description = "Registro e inicio de sesión con JWT")
+@Tag(name = "Auth", description = "Registro, inicio de sesión y renovación con JWT")
 public class AuthController {
 
   private final AuthService authService;
@@ -31,8 +33,21 @@ public class AuthController {
   }
 
   @PostMapping("/login")
-  @Operation(summary = "Iniciar sesión y obtener un JWT")
+  @Operation(summary = "Iniciar sesión y obtener un JWT y refresh token")
   public ApiResponse<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
     return ApiResponse.ok(authService.login(request));
+  }
+
+  @PostMapping("/refresh")
+  @Operation(summary = "Renovar el access token y rotar el refresh token")
+  public ApiResponse<AuthResponse> refresh(@Valid @RequestBody RefreshTokenRequest request) {
+    return ApiResponse.ok(authService.refresh(request));
+  }
+
+  @PostMapping("/logout")
+  @Operation(summary = "Revocar el refresh token y cerrar sesión")
+  public ApiResponse<Void> logout(@RequestBody(required = false) LogoutRequest request) {
+    authService.logout(request);
+    return ApiResponse.ok("Sesión cerrada", null);
   }
 }

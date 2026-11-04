@@ -1,0 +1,272 @@
+package com.oreodoble.kedeia_backend.auth;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.oreodoble.kedeia_backend.auth.dto.AuthResponse;
+import com.oreodoble.kedeia_backend.auth.dto.LoginRequest;
+import com.oreodoble.kedeia_backend.auth.dto.LogoutRequest;
+import com.oreodoble.kedeia_backend.auth.dto.RefreshTokenRequest;
+import com.oreodoble.kedeia_backend.auth.dto.RegisterRequest;
+import com.oreodoble.kedeia_backend.model.RefreshToken;
+import com.oreodoble.kedeia_backend.model.User;
+import com.oreodoble.kedeia_backend.model.enums.Role;
+import com.oreodoble.kedeia_backend.repository.RefreshTokenRepository;
+import com.oreodoble.kedeia_backend.repository.UserRepository;
+import com.oreodoble.kedeia_backend.security.JwtService;
+import com.oreodoble.kedeia_backend.security.UserPrincipal;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.web.server.ResponseStatusException;
+
+@ExtendWith(MockitoExtension.class)
+class AuthServiceTest {
+
+  @Mock private UserRepository userRepository;
+  @Mock private RefreshTokenRepository refreshTokenRepository;
+  @Mock private PasswordEncoder passwordEncoder;
+  @Mock private JwtService jwtService;
+  @Mock private AuthenticationManager authenticationManager;
+  @InjectMocks private AuthService authService;
+
+  @Test
+  void registerIssuesAccessTokenAndHashedRefreshToken() {
+    RegisterRequest request =
+        new RegisterRequest(
+            "Carlos", "Martínez", "carlos@kedeia.com", "password123", Role.CAREGIVER);
+    when(userRepository.existsByEmail("carlos@kedeia.com")).thenReturn(false);
+    when(passwordEncoder.encode("password123")).thenReturn("hashed-pw");
+    when(userRepository.save(any(User.class)))
+        .thenAnswer(
+            inv -> {
+              User u = inv.getArgument(0);
+              u.setId(UUID.randomUUID());
+              return u;
+            });
+    when(jwtService.generateToken(any(UserPrincipal.class))).thenReturn("jwt-access-1");
+
+    AuthResponse response = authService.register(request);
+
+    assertThat(response.accessToken()).isEqualTo("jwt-access-1");
+    assertThat(response.refreshToken()).isNotBlank();
+
+    ArgumentCaptor<RefreshToken> captor = ArgumentCaptor.forClass(RefreshToken.class);
+    verify(refreshTokenRepository).save(captor.capture());
+    assertThat(captor.getValue().getTokenHash())
+        .isEqualTo(AuthService.hashToken(response.refreshToken()))
+        .isNotEqualTo(response.refreshToken());
+  }
+
+  @Test
+  void loginRevokesPreviousActiveRefreshTokensAndIssuesNewPair() {
+    User user = sampleUser();
+    UserPrincipal principal = new UserPrincipal(user);
+    when(authenticationManager.authenticate(any(UsernamePasswordAuthenticationToken.class)))
+        .thenReturn(
+            new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
+    when(userRepository.findById(user.getId())).thenReturn(Optional.of(user));
+    when(jwtService.generateToken(any(UserPrincipal.class))).thenReturn("jwt-login-1");
+
+    AuthResponse response = authService.login(new LoginRequest("carlos@kedeia.com", "password123"));
+
+    verify(refreshTokenRepository).revokeAllActiveByUserId(eq(user.getId()), any());
+    assertThat(response.accessToken()).isEqualTo("jwt-login-1");
+    assertThat(response.refreshToken()).isNotBlank();
+  }
+
+  @Test
+  void refreshRotatesTokenAndRevokesPreviousOne() {
+    User user = sampleUser();
+    String rawOldToken = "old-refresh-token";
+    RefreshToken stored =
+        RefreshToken.builder()
+            .id(UUID.randomUUID())
+            .tokenHash(AuthService.hashToken(rawOldToken))
+            .user(user)
+            .createdAt(LocalDateTime.now(ZoneOffset.UTC).minusDays(1))
+            .expiresAt(LocalDateTime.now(ZoneOffset.UTC).plusDays(29))
+            .build();
+
+    when(refreshTokenRepository.findByTokenHash(AuthService.hashToken(rawOldToken)))
+        .thenReturn(Optional.of(stored));
+    when(jwtService.generateToken(any(UserPrincipal.class))).thenReturn("jwt-access-2");
+
+    AuthResponse rotated = authService.refresh(new RefreshTokenRequest(rawOldToken));
+
+    assertThat(stored.getRevokedAt()).isNotNull();
+    assertThat(stored.getReplacedByTokenHash())
+        .isEqualTo(AuthService.hashToken(rotated.refreshToken()));
+    assertThat(rotated.accessToken()).isEqualTo("jwt-access-2");
+    assertThat(rotated.refreshToken()).isNotBlank().isNotEqualTo(rawOldToken);
+  }
+
+  @Test
+  void refreshWithinGracePeriodIssuesNewTokenPairAndRevokesLostChildWithoutRevokingAllSessions() {
+    User user = sampleUser();
+    String rawRetriedToken = "retried-refresh-token";
+    String lostChildHash = AuthService.hashToken("lost-child-refresh-token");
+
+    RefreshToken storedParent =
+        RefreshToken.builder()
+            .id(UUID.randomUUID())
+            .tokenHash(AuthService.hashToken(rawRetriedToken))
+            .user(user)
+            .createdAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(1))
+            .expiresAt(LocalDateTime.now(ZoneOffset.UTC).plusDays(29))
+            .revokedAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(15))
+            .replacedByTokenHash(lostChildHash)
+            .build();
+
+    RefreshToken lostChild =
+        RefreshToken.builder()
+            .id(UUID.randomUUID())
+            .tokenHash(lostChildHash)
+            .user(user)
+            .createdAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(15))
+            .expiresAt(LocalDateTime.now(ZoneOffset.UTC).plusDays(30))
+            .build();
+
+    when(refreshTokenRepository.findByTokenHash(AuthService.hashToken(rawRetriedToken)))
+        .thenReturn(Optional.of(storedParent));
+    when(refreshTokenRepository.findByTokenHash(lostChildHash)).thenReturn(Optional.of(lostChild));
+    when(jwtService.generateToken(any(UserPrincipal.class))).thenReturn("jwt-access-grace");
+
+    AuthResponse response = authService.refresh(new RefreshTokenRequest(rawRetriedToken));
+
+    assertThat(response.accessToken()).isEqualTo("jwt-access-grace");
+    assertThat(response.refreshToken()).isNotBlank().isNotEqualTo(rawRetriedToken);
+    assertThat(lostChild.getRevokedAt()).isNotNull();
+    assertThat(storedParent.getReplacedByTokenHash())
+        .isEqualTo(AuthService.hashToken(response.refreshToken()))
+        .isNotEqualTo(lostChildHash);
+    verify(refreshTokenRepository, never()).revokeAllActiveByUserId(any(), any());
+  }
+
+  @Test
+  void refreshOutsideGracePeriodRevokesAllUserTokensAndReturnsUnauthorized() {
+    User user = sampleUser();
+    String reusedRawToken = "reused-refresh-token";
+    RefreshToken stored =
+        RefreshToken.builder()
+            .id(UUID.randomUUID())
+            .tokenHash(AuthService.hashToken(reusedRawToken))
+            .user(user)
+            .createdAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(2))
+            .expiresAt(LocalDateTime.now(ZoneOffset.UTC).plusDays(20))
+            .revokedAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(90))
+            .replacedByTokenHash(AuthService.hashToken("child-token"))
+            .build();
+
+    when(refreshTokenRepository.findByTokenHash(AuthService.hashToken(reusedRawToken)))
+        .thenReturn(Optional.of(stored));
+
+    assertThatThrownBy(() -> authService.refresh(new RefreshTokenRequest(reusedRawToken)))
+        .isInstanceOf(ResponseStatusException.class)
+        .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+        .isEqualTo(HttpStatus.UNAUTHORIZED);
+
+    verify(refreshTokenRepository).revokeAllActiveByUserId(eq(user.getId()), any());
+  }
+
+  @Test
+  void refreshWithExplicitlyLoggedOutTokenWithinGraceWindowRevokesAllAndReturnsUnauthorized() {
+    User user = sampleUser();
+    String loggedOutRawToken = "logged-out-refresh-token";
+    RefreshToken stored =
+        RefreshToken.builder()
+            .id(UUID.randomUUID())
+            .tokenHash(AuthService.hashToken(loggedOutRawToken))
+            .user(user)
+            .createdAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(10))
+            .expiresAt(LocalDateTime.now(ZoneOffset.UTC).plusDays(20))
+            .revokedAt(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(5))
+            .replacedByTokenHash(null)
+            .build();
+
+    when(refreshTokenRepository.findByTokenHash(AuthService.hashToken(loggedOutRawToken)))
+        .thenReturn(Optional.of(stored));
+
+    assertThatThrownBy(() -> authService.refresh(new RefreshTokenRequest(loggedOutRawToken)))
+        .isInstanceOf(ResponseStatusException.class)
+        .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+        .isEqualTo(HttpStatus.UNAUTHORIZED);
+
+    verify(refreshTokenRepository).revokeAllActiveByUserId(eq(user.getId()), any());
+  }
+
+  @Test
+  void refreshWithExpiredTokenReturnsUnauthorized() {
+    User user = sampleUser();
+    String expiredRawToken = "expired-refresh-token";
+    RefreshToken stored =
+        RefreshToken.builder()
+            .id(UUID.randomUUID())
+            .tokenHash(AuthService.hashToken(expiredRawToken))
+            .user(user)
+            .createdAt(LocalDateTime.now(ZoneOffset.UTC).minusDays(31))
+            .expiresAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1))
+            .build();
+
+    when(refreshTokenRepository.findByTokenHash(AuthService.hashToken(expiredRawToken)))
+        .thenReturn(Optional.of(stored));
+
+    assertThatThrownBy(() -> authService.refresh(new RefreshTokenRequest(expiredRawToken)))
+        .isInstanceOf(ResponseStatusException.class)
+        .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+        .isEqualTo(HttpStatus.UNAUTHORIZED);
+
+    assertThat(stored.getRevokedAt()).isNotNull();
+  }
+
+  @Test
+  void logoutRevokesStoredRefreshToken() {
+    User user = sampleUser();
+    String rawToken = "active-refresh-token";
+    RefreshToken stored =
+        RefreshToken.builder()
+            .id(UUID.randomUUID())
+            .tokenHash(AuthService.hashToken(rawToken))
+            .user(user)
+            .createdAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(1))
+            .expiresAt(LocalDateTime.now(ZoneOffset.UTC).plusDays(10))
+            .build();
+
+    when(refreshTokenRepository.findByTokenHash(AuthService.hashToken(rawToken)))
+        .thenReturn(Optional.of(stored));
+
+    authService.logout(new LogoutRequest(rawToken));
+
+    assertThat(stored.getRevokedAt()).isNotNull();
+    verify(refreshTokenRepository).save(stored);
+  }
+
+  private User sampleUser() {
+    User user =
+        User.builder()
+            .firstName("Carlos")
+            .lastName("Martínez")
+            .email("carlos@kedeia.com")
+            .passwordHash("hashed")
+            .role(Role.CAREGIVER)
+            .build();
+    user.setId(UUID.randomUUID());
+    return user;
+  }
+}
