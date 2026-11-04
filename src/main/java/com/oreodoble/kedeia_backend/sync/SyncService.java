@@ -36,6 +36,7 @@ import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -57,6 +58,7 @@ public class SyncService {
           "users",
           "elderlies",
           "caregiver_assignments",
+          "care_memberships",
           "medications",
           "prescriptions",
           "routines",
@@ -80,7 +82,7 @@ public class SyncService {
   public PullResponse pull(UserPrincipal principal, Long lastPulledAt) {
     long now = LocalDateTime.now(ZoneOffset.UTC).toInstant(ZoneOffset.UTC).toEpochMilli();
     LocalDateTime since = SyncTimestamps.fromEpochMillis(lastPulledAt);
-    SyncScope scope = resolveScope(principal.getId());
+    SyncScope scope = resolveScope(principal.getId(), since);
 
     Map<String, TableChanges> changes = new LinkedHashMap<>();
     for (String table : TABLE_ORDER) {
@@ -110,42 +112,62 @@ public class SyncService {
     }
   }
 
-  private SyncScope resolveScope(UUID userId) {
+  private SyncScope resolveScope(UUID userId, LocalDateTime since) {
     Set<UUID> elderlyIds = new HashSet<>();
     Set<UUID> userIds = new HashSet<>();
+    Set<UUID> revokedElderlyIds = new HashSet<>();
     userIds.add(userId);
 
     @SuppressWarnings("unchecked")
-    List<Object> assignmentElderlyIds =
+    List<Object> membershipElderlyIds =
         entityManager
             .createNativeQuery(
                 """
-                SELECT elderly_id FROM caregiver_assignments
-                WHERE caregiver_id = :userId
+                SELECT elderly_id FROM care_memberships
+                WHERE user_id = :userId
                   AND status = 'ACTIVE'
                   AND deleted_at IS NULL
+                UNION
+                SELECT ca.elderly_id FROM caregiver_assignments ca
+                WHERE ca.caregiver_id = :userId
+                  AND ca.status = 'ACTIVE'
+                  AND ca.deleted_at IS NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM care_memberships cm
+                    WHERE cm.elderly_id = ca.elderly_id AND cm.user_id = ca.caregiver_id
+                  )
+                UNION
+                SELECT e.id FROM elderlies e
+                WHERE e.family_coordinator_id = :userId
+                  AND e.deleted_at IS NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM care_memberships cm
+                    WHERE cm.elderly_id = e.id AND cm.user_id = e.family_coordinator_id
+                  )
                 """)
             .setParameter("userId", userId)
             .getResultList();
 
-    for (Object id : assignmentElderlyIds) {
-      elderlyIds.add(SyncTimestamps.parseUuid(id));
+    for (Object id : membershipElderlyIds) {
+      if (id != null) {
+        elderlyIds.add(SyncTimestamps.parseUuid(id));
+      }
     }
 
-    @SuppressWarnings("unchecked")
-    List<Object> coordinatedElderlyIds =
-        entityManager
-            .createNativeQuery(
-                """
-                SELECT id FROM elderlies
-                WHERE family_coordinator_id = :userId
-                  AND deleted_at IS NULL
-                """)
-            .setParameter("userId", userId)
-            .getResultList();
-
-    for (Object id : coordinatedElderlyIds) {
-      elderlyIds.add(SyncTimestamps.parseUuid(id));
+    if (since != null) {
+      var sinceParams = new MapSqlParameterSource("userId", userId).addValue("since", since);
+      List<UUID> revoked =
+          jdbc.query(
+              """
+              SELECT DISTINCT elderly_id FROM care_memberships
+              WHERE user_id = :userId
+                AND (status <> 'ACTIVE' OR deleted_at IS NOT NULL)
+                AND (updated_at > CAST(:since AS timestamp) OR deleted_at > CAST(:since AS timestamp))
+              """,
+              sinceParams,
+              (rs, rowNum) -> SyncTimestamps.parseUuid(rs.getObject("elderly_id")));
+      revokedElderlyIds.addAll(revoked);
+      revokedElderlyIds.removeAll(elderlyIds);
     }
 
     if (!elderlyIds.isEmpty()) {
@@ -154,6 +176,10 @@ public class SyncService {
           entityManager
               .createNativeQuery(
                   """
+                  SELECT user_id FROM care_memberships
+                  WHERE elderly_id IN (:elderlyIds)
+                    AND deleted_at IS NULL
+                  UNION
                   SELECT family_coordinator_id FROM elderlies
                   WHERE id IN (:elderlyIds)
                   UNION
@@ -170,12 +196,13 @@ public class SyncService {
       }
     }
 
-    return new SyncScope(elderlyIds, userIds);
+    return new SyncScope(elderlyIds, userIds, revokedElderlyIds);
   }
 
   private TableChanges pullTable(String table, LocalDateTime since, SyncScope scope) {
     List<Map<String, Object>> rows = fetchRows(table, since, scope);
     TableChanges changes = TableChanges.empty();
+    Set<String> deletedSet = new LinkedHashSet<>();
 
     for (Map<String, Object> row : rows) {
       Object deletedAt = row.get("deleted_at");
@@ -183,7 +210,7 @@ public class SyncService {
 
       if (deletedAt != null) {
         if (since != null) {
-          changes.getDeleted().add(id);
+          deletedSet.add(id);
         }
         continue;
       }
@@ -200,7 +227,31 @@ public class SyncService {
       }
     }
 
+    if (since != null && !scope.revokedElderlyIds().isEmpty()) {
+      deletedSet.addAll(fetchRevokedIds(table, scope.revokedElderlyIds()));
+    }
+
+    changes.getDeleted().addAll(deletedSet);
     return changes;
+  }
+
+  private List<String> fetchRevokedIds(String table, Set<UUID> revokedElderlyIds) {
+    if (revokedElderlyIds.isEmpty() || "users".equals(table)) {
+      return List.of();
+    }
+    String sql =
+        switch (table) {
+          case "elderlies" -> "SELECT id FROM elderlies WHERE id IN (:revokedIds)";
+          case "medication_logs" ->
+              """
+              SELECT ml.id FROM medication_logs ml
+              INNER JOIN prescriptions p ON p.id = ml.prescription_id
+              WHERE p.elderly_id IN (:revokedIds)
+              """;
+          default -> "SELECT id FROM " + table + " WHERE elderly_id IN (:revokedIds)";
+        };
+    var params = new MapSqlParameterSource("revokedIds", revokedElderlyIds);
+    return jdbc.query(sql, params, (rs, rowNum) -> SyncTimestamps.uuidToString(rs.getObject("id")));
   }
 
   @SuppressWarnings("unchecked")
@@ -226,6 +277,13 @@ public class SyncService {
               """
               SELECT id, elderly_id, caregiver_id, status, created_at, updated_at, deleted_at
               FROM caregiver_assignments
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "care_memberships" ->
+              """
+              SELECT id, elderly_id, user_id, roles, status, created_at, updated_at, deleted_at
+              FROM care_memberships
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
               """;
@@ -365,6 +423,16 @@ public class SyncService {
               "id",
               "elderly_id",
               "caregiver_id",
+              "status",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "care_memberships" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "user_id",
+              "roles",
               "status",
               "created_at",
               "updated_at",
@@ -518,6 +586,12 @@ public class SyncService {
       case "caregiver_assignments" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
         record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("status", row.get("status"));
+      }
+      case "care_memberships" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("user_id", SyncTimestamps.uuidToString(row.get("user_id")));
+        record.put("roles", row.get("roles"));
         record.put("status", row.get("status"));
       }
       case "medications" -> {
@@ -1150,5 +1224,5 @@ public class SyncService {
         org.springframework.http.HttpStatus.BAD_REQUEST, "Booleano no válido.");
   }
 
-  private record SyncScope(Set<UUID> elderlyIds, Set<UUID> userIds) {}
+  private record SyncScope(Set<UUID> elderlyIds, Set<UUID> userIds, Set<UUID> revokedElderlyIds) {}
 }

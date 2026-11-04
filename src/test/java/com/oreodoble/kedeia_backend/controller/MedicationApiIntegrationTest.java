@@ -7,12 +7,14 @@ import com.oreodoble.kedeia_backend.model.CaregiverAssignment;
 import com.oreodoble.kedeia_backend.model.Elderly;
 import com.oreodoble.kedeia_backend.model.User;
 import com.oreodoble.kedeia_backend.model.enums.AssignmentStatus;
+import com.oreodoble.kedeia_backend.model.enums.MembershipStatus;
 import com.oreodoble.kedeia_backend.model.enums.Role;
 import com.oreodoble.kedeia_backend.repository.CaregiverAssignmentRepository;
 import com.oreodoble.kedeia_backend.repository.ElderlyRepository;
 import com.oreodoble.kedeia_backend.repository.UserRepository;
 import com.oreodoble.kedeia_backend.security.JwtService;
 import com.oreodoble.kedeia_backend.security.UserPrincipal;
+import com.oreodoble.kedeia_backend.service.CareMembershipService;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -21,6 +23,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -50,6 +53,7 @@ class MedicationApiIntegrationTest {
   @Autowired private UserRepository userRepository;
   @Autowired private ElderlyRepository elderlyRepository;
   @Autowired private CaregiverAssignmentRepository assignmentRepository;
+  @Autowired private CareMembershipService careMembershipService;
   @Autowired private JwtService jwtService;
   @Autowired private DataSource dataSource;
 
@@ -59,6 +63,7 @@ class MedicationApiIntegrationTest {
 
   private Elderly elderly;
   private Elderly otherElderly;
+  private User caregiver;
   private String coordinatorToken;
   private String otherCoordinatorToken;
   private String caregiverToken;
@@ -69,7 +74,7 @@ class MedicationApiIntegrationTest {
 
     User coordinator = createUser(Role.FAMILY_COORDINATOR);
     User otherCoordinator = createUser(Role.FAMILY_COORDINATOR);
-    User caregiver = createUser(Role.CAREGIVER);
+    caregiver = createUser(Role.CAREGIVER);
     elderly = createElderly(coordinator);
     otherElderly = createElderly(otherCoordinator);
     assignmentRepository.save(
@@ -84,12 +89,14 @@ class MedicationApiIntegrationTest {
     caregiverToken = jwtService.generateToken(new UserPrincipal(caregiver));
   }
 
-  // Borrado físico: el borrado lógico de las entidades dejaría datos de prueba en la BD
+  // Borrado físico: el borrado lógico de las entidades dejaría datos de prueba en
+  // la BD
   @AfterEach
   void cleanUp() {
     Map<String, Object> ids = Map.of("elderlies", elderlyIds, "users", userIds);
     jdbc.update("DELETE FROM prescriptions WHERE elderly_id IN (:elderlies)", ids);
     jdbc.update("DELETE FROM medications WHERE elderly_id IN (:elderlies)", ids);
+    jdbc.update("DELETE FROM care_memberships WHERE elderly_id IN (:elderlies)", ids);
     jdbc.update("DELETE FROM caregiver_assignments WHERE elderly_id IN (:elderlies)", ids);
     jdbc.update("DELETE FROM elderlies WHERE id IN (:elderlies)", ids);
     jdbc.update("DELETE FROM users WHERE id IN (:users)", ids);
@@ -147,6 +154,25 @@ class MedicationApiIntegrationTest {
         post(caregiverToken, medicationsOf(elderly), medication(UUID.randomUUID()));
 
     assertThat(response.statusCode()).isEqualTo(403);
+  }
+
+  @Test
+  void cuidadorConMembresiaDeCoordinadorPuedeCrearMedicamentosYListarElAnciano() throws Exception {
+    careMembershipService.upsertMembership(
+        elderly.getId(),
+        caregiver.getId(),
+        Set.of(Role.CAREGIVER, Role.FAMILY_COORDINATOR),
+        MembershipStatus.ACTIVE);
+
+    UUID medicationId = UUID.randomUUID();
+    HttpResponse<String> created =
+        post(caregiverToken, medicationsOf(elderly), medication(medicationId));
+    HttpResponse<String> elderliesResponse = get(caregiverToken, "/api/elderlies");
+
+    assertThat(created.statusCode()).isEqualTo(201);
+    assertThat(elderliesResponse.statusCode()).isEqualTo(200);
+    assertThat(JsonPath.<List<String>>read(elderliesResponse.body(), "$.data[*].id"))
+        .containsExactly(elderly.getId().toString());
   }
 
   @Test

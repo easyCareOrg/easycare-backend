@@ -1,54 +1,132 @@
 package com.oreodoble.kedeia_backend.service;
 
+import com.oreodoble.kedeia_backend.model.CareMembership;
 import com.oreodoble.kedeia_backend.model.Elderly;
 import com.oreodoble.kedeia_backend.model.enums.AssignmentStatus;
+import com.oreodoble.kedeia_backend.model.enums.MembershipStatus;
+import com.oreodoble.kedeia_backend.model.enums.Role;
+import com.oreodoble.kedeia_backend.repository.CareMembershipRepository;
 import com.oreodoble.kedeia_backend.repository.CaregiverAssignmentRepository;
 import com.oreodoble.kedeia_backend.repository.ElderlyRepository;
 import java.util.Optional;
 import java.util.UUID;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
-@RequiredArgsConstructor
 public class ElderlyAccessService {
 
   private final ElderlyRepository elderlyRepository;
+  private final CareMembershipRepository membershipRepository;
   private final CaregiverAssignmentRepository assignmentRepository;
 
+  @Autowired
+  public ElderlyAccessService(
+      ElderlyRepository elderlyRepository,
+      CareMembershipRepository membershipRepository,
+      CaregiverAssignmentRepository assignmentRepository) {
+    this.elderlyRepository = elderlyRepository;
+    this.membershipRepository = membershipRepository;
+    this.assignmentRepository = assignmentRepository;
+  }
+
   public Elderly findOwnedBy(UUID elderlyId, UUID coordinatorId) {
-    return requireOwner(elderlyRepository.findById(elderlyId), coordinatorId);
+    return requireCoordinator(elderlyRepository.findById(elderlyId), coordinatorId);
   }
 
   // Bloquea la fila del adulto mayor hasta el fin de la transacción: dos reintentos simultáneos
   // de la misma alta se ejecutan en serie y el segundo encuentra el registro ya creado
   public Elderly lockOwnedBy(UUID elderlyId, UUID coordinatorId) {
-    return requireOwner(elderlyRepository.findLockedById(elderlyId), coordinatorId);
+    return requireCoordinator(elderlyRepository.findLockedById(elderlyId), coordinatorId);
   }
 
-  // Responsable de la familia o cuidador con asignación activa
+  // Miembro del círculo de cuidado con membresía activa (Coordinador o Cuidador)
   public Elderly findAccessibleBy(UUID elderlyId, UUID userId) {
     Elderly elderly = elderlyRepository.findById(elderlyId).orElseThrow(this::notFound);
 
-    boolean isCoordinator = elderly.getFamilyCoordinator().getId().equals(userId);
-    boolean isActiveCaregiver =
-        assignmentRepository.existsByElderlyIdAndCaregiverIdAndStatus(
-            elderlyId, userId, AssignmentStatus.ACTIVE);
-    if (!isCoordinator && !isActiveCaregiver) {
+    if (membershipRepository != null) {
+      Optional<CareMembership> membershipOpt =
+          membershipRepository.findByElderlyIdAndUserIdAndStatus(
+              elderlyId, userId, MembershipStatus.ACTIVE);
+      if (membershipOpt.isPresent()) {
+        CareMembership membership = membershipOpt.get();
+        if (membership.hasRole(Role.FAMILY_COORDINATOR) || membership.hasRole(Role.CAREGIVER)) {
+          return elderly;
+        }
+        throw notFound();
+      }
+      // Si la membresía existe pero fue revocada o desactivada, denegar acceso
+      if (membershipRepository.findByElderlyIdAndUserId(elderlyId, userId).isPresent()) {
+        throw notFound();
+      }
+    }
+
+    // Fallback de transición para mocks o registros legacy sin membresía materializada aún
+    boolean isLegacyCoordinator =
+        elderly.getFamilyCoordinator() != null
+            && elderly.getFamilyCoordinator().getId() != null
+            && elderly.getFamilyCoordinator().getId().equals(userId);
+    boolean isLegacyActiveCaregiver =
+        assignmentRepository != null
+            && assignmentRepository.existsByElderlyIdAndCaregiverIdAndStatus(
+                elderlyId, userId, AssignmentStatus.ACTIVE);
+    if (!isLegacyCoordinator && !isLegacyActiveCaregiver) {
       throw notFound();
     }
     return elderly;
   }
 
-  private Elderly requireOwner(Optional<Elderly> elderly, UUID coordinatorId) {
-    return elderly
-        .filter(e -> e.getFamilyCoordinator().getId().equals(coordinatorId))
-        .orElseThrow(this::notFound);
+  public boolean hasActiveRole(UUID elderlyId, UUID userId, Role role) {
+    if (membershipRepository == null) {
+      return false;
+    }
+    return membershipRepository
+        .findByElderlyIdAndUserIdAndStatus(elderlyId, userId, MembershipStatus.ACTIVE)
+        .map(m -> m.hasRole(role))
+        .orElse(false);
   }
 
-  // 404 en lugar de 403: no revelamos que el adulto mayor existe en otra familia
+  private Elderly requireCoordinator(Optional<Elderly> elderlyOpt, UUID userId) {
+    Elderly elderly = elderlyOpt.orElseThrow(this::notFound);
+
+    if (membershipRepository != null) {
+      Optional<CareMembership> membershipOpt =
+          membershipRepository.findByElderlyIdAndUserIdAndStatus(
+              elderly.getId(), userId, MembershipStatus.ACTIVE);
+      if (membershipOpt.isPresent()) {
+        CareMembership membership = membershipOpt.get();
+        if (membership.hasRole(Role.FAMILY_COORDINATOR)) {
+          return elderly;
+        }
+        // Es miembro activo del círculo (ej. CAREGIVER), pero no tiene rol de coordinador
+        throw forbidden();
+      }
+      if (membershipRepository.findByElderlyIdAndUserId(elderly.getId(), userId).isPresent()) {
+        throw notFound();
+      }
+    }
+
+    if (elderly.getFamilyCoordinator() != null
+        && elderly.getFamilyCoordinator().getId() != null
+        && elderly.getFamilyCoordinator().getId().equals(userId)) {
+      return elderly;
+    }
+    if (assignmentRepository != null
+        && assignmentRepository.existsByElderlyIdAndCaregiverIdAndStatus(
+            elderly.getId(), userId, AssignmentStatus.ACTIVE)) {
+      throw forbidden();
+    }
+    throw notFound();
+  }
+
+  private ResponseStatusException forbidden() {
+    return new ResponseStatusException(
+        HttpStatus.FORBIDDEN, "No tienes permisos de coordinación sobre este adulto mayor");
+  }
+
+  // 404 en lugar de 403 cuando no pertenece al círculo: no revelamos que existe en otra familia
   private ResponseStatusException notFound() {
     return new ResponseStatusException(HttpStatus.NOT_FOUND, "Adulto mayor no encontrado");
   }

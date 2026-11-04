@@ -6,12 +6,17 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
+import com.oreodoble.kedeia_backend.model.CareMembership;
 import com.oreodoble.kedeia_backend.model.Elderly;
 import com.oreodoble.kedeia_backend.model.User;
 import com.oreodoble.kedeia_backend.model.enums.AssignmentStatus;
+import com.oreodoble.kedeia_backend.model.enums.MembershipStatus;
+import com.oreodoble.kedeia_backend.model.enums.Role;
+import com.oreodoble.kedeia_backend.repository.CareMembershipRepository;
 import com.oreodoble.kedeia_backend.repository.CaregiverAssignmentRepository;
 import com.oreodoble.kedeia_backend.repository.ElderlyRepository;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -26,6 +31,7 @@ class ElderlyAccessServiceTest {
 
   @Mock private ElderlyRepository elderlyRepository;
   @Mock private CaregiverAssignmentRepository assignmentRepository;
+  @Mock private CareMembershipRepository membershipRepository;
   @InjectMocks private ElderlyAccessService service;
 
   @Test
@@ -113,6 +119,60 @@ class ElderlyAccessServiceTest {
         .isEqualTo(HttpStatus.NOT_FOUND);
   }
 
+  @Test
+  void permiteCoordinarConMembresiaActivaIndependientementeDelCoordinadorLegado() {
+    Elderly elderly = elderlyOf(UUID.randomUUID());
+    UUID coCoordinatorId = UUID.randomUUID();
+    CareMembership membership =
+        membershipOf(
+            elderly,
+            coCoordinatorId,
+            MembershipStatus.ACTIVE,
+            Set.of(Role.CAREGIVER, Role.FAMILY_COORDINATOR));
+    when(elderlyRepository.findById(elderly.getId())).thenReturn(Optional.of(elderly));
+    when(membershipRepository.findByElderlyIdAndUserIdAndStatus(
+            elderly.getId(), coCoordinatorId, MembershipStatus.ACTIVE))
+        .thenReturn(Optional.of(membership));
+
+    assertThat(service.findOwnedBy(elderly.getId(), coCoordinatorId)).isSameAs(elderly);
+  }
+
+  @Test
+  void respondeForbiddenSiEsMiembroCuidadorEIntentaOperacionDeCoordinador() {
+    Elderly elderly = elderlyOf(UUID.randomUUID());
+    UUID caregiverId = UUID.randomUUID();
+    CareMembership membership =
+        membershipOf(elderly, caregiverId, MembershipStatus.ACTIVE, Set.of(Role.CAREGIVER));
+    when(elderlyRepository.findById(elderly.getId())).thenReturn(Optional.of(elderly));
+    when(membershipRepository.findByElderlyIdAndUserIdAndStatus(
+            elderly.getId(), caregiverId, MembershipStatus.ACTIVE))
+        .thenReturn(Optional.of(membership));
+
+    assertThatThrownBy(() -> service.findOwnedBy(elderly.getId(), caregiverId))
+        .isInstanceOf(ResponseStatusException.class)
+        .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+        .isEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void deniegaAccesoSiLaMembresiaEstaRevocadaAunExistiendoAsignacionLegada() {
+    Elderly elderly = elderlyOf(UUID.randomUUID());
+    UUID revokedCaregiverId = UUID.randomUUID();
+    CareMembership revokedMembership =
+        membershipOf(elderly, revokedCaregiverId, MembershipStatus.REVOKED, Set.of(Role.CAREGIVER));
+    when(elderlyRepository.findById(elderly.getId())).thenReturn(Optional.of(elderly));
+    when(membershipRepository.findByElderlyIdAndUserIdAndStatus(
+            elderly.getId(), revokedCaregiverId, MembershipStatus.ACTIVE))
+        .thenReturn(Optional.empty());
+    when(membershipRepository.findByElderlyIdAndUserId(elderly.getId(), revokedCaregiverId))
+        .thenReturn(Optional.of(revokedMembership));
+
+    assertThatThrownBy(() -> service.findAccessibleBy(elderly.getId(), revokedCaregiverId))
+        .isInstanceOf(ResponseStatusException.class)
+        .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+        .isEqualTo(HttpStatus.NOT_FOUND);
+  }
+
   private Elderly elderlyOf(UUID coordinatorId) {
     User coordinator = new User();
     coordinator.setId(coordinatorId);
@@ -120,5 +180,20 @@ class ElderlyAccessServiceTest {
     elderly.setId(UUID.randomUUID());
     elderly.setFamilyCoordinator(coordinator);
     return elderly;
+  }
+
+  private CareMembership membershipOf(
+      Elderly elderly, UUID userId, MembershipStatus status, Set<Role> roles) {
+    User user = new User();
+    user.setId(userId);
+    CareMembership membership =
+        CareMembership.builder()
+            .elderly(elderly)
+            .user(user)
+            .status(status)
+            .roles(CareMembership.serializeRoles(roles))
+            .build();
+    membership.setId(UUID.randomUUID());
+    return membership;
   }
 }

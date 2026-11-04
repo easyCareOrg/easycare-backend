@@ -3,6 +3,7 @@ package com.oreodoble.kedeia_backend.model;
 import com.oreodoble.kedeia_backend.model.enums.AssignmentStatus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
@@ -28,6 +29,7 @@ import org.hibernate.annotations.SQLRestriction;
     sql =
         "UPDATE caregiver_assignments SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id=?")
 @SQLRestriction("deleted_at IS NULL")
+@EntityListeners(CareMembershipEntityListener.class)
 public class CaregiverAssignment extends BaseEntity {
 
   @ManyToOne(fetch = FetchType.LAZY)
