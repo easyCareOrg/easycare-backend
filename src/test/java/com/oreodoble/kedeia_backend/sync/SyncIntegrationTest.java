@@ -5,12 +5,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.jayway.jsonpath.JsonPath;
 import com.oreodoble.kedeia_backend.model.Elderly;
 import com.oreodoble.kedeia_backend.model.User;
+import com.oreodoble.kedeia_backend.model.enums.MembershipStatus;
 import com.oreodoble.kedeia_backend.model.enums.Role;
 import com.oreodoble.kedeia_backend.repository.ElderlyRepository;
 import com.oreodoble.kedeia_backend.repository.RoutineRepository;
 import com.oreodoble.kedeia_backend.repository.UserRepository;
 import com.oreodoble.kedeia_backend.security.JwtService;
 import com.oreodoble.kedeia_backend.security.UserPrincipal;
+import com.oreodoble.kedeia_backend.service.CareMembershipService;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -19,6 +21,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.AfterEach;
@@ -38,6 +41,7 @@ class SyncIntegrationTest {
   @Autowired private ElderlyRepository elderlies;
   @Autowired private JwtService jwt;
   @Autowired private RoutineRepository routines;
+  @Autowired private CareMembershipService careMembershipService;
   @Autowired private NamedParameterJdbcTemplate jdbc;
   @Autowired private SyncBackfill backfill;
   private final List<UUID> userIds = new ArrayList<>();
@@ -61,6 +65,7 @@ class SyncIntegrationTest {
     jdbc.update("DELETE FROM daily_tasks WHERE elderly_id IN (:ids)", params);
     jdbc.update("DELETE FROM routines WHERE elderly_id IN (:ids)", params);
     jdbc.update("DELETE FROM log_entries WHERE elderly_id IN (:ids)", params);
+    jdbc.update("DELETE FROM care_memberships WHERE elderly_id IN (:ids)", params);
     jdbc.update("DELETE FROM caregiver_assignments WHERE elderly_id IN (:ids)", params);
     jdbc.update("DELETE FROM elderlies WHERE id IN (:ids)", params);
     jdbc.update("DELETE FROM users WHERE id IN (:users)", params);
@@ -357,6 +362,97 @@ class SyncIntegrationTest {
                 post("/api/sync/pull", "{\"lastPulledAt\":" + cursor + "}").body(),
                 "$.data.changes.routines.deleted"))
         .contains(id.toString());
+  }
+
+  @Test
+  void pullIncludesActiveCareMembershipsAndRejectsDirectClientWritesToMemberships()
+      throws Exception {
+    var pull = post("/api/sync/pull", "{}");
+    List<Map<String, Object>> memberships =
+        JsonPath.read(pull.body(), "$.data.changes.care_memberships.created");
+    assertThat(memberships)
+        .anySatisfy(
+            m -> {
+              assertThat(m.get("elderly_id")).isEqualTo(elderly.toString());
+              assertThat(m.get("user_id")).isEqualTo(userIds.getFirst().toString());
+              assertThat(m.get("status")).isEqualTo("ACTIVE");
+              assertThat(m.get("roles").toString()).contains("FAMILY_COORDINATOR");
+            });
+
+    String forgedMembership =
+        """
+        {"id":"%s","elderly_id":"%s","user_id":"%s","roles":"[\\"FAMILY_COORDINATOR\\"]","status":"ACTIVE"}
+        """
+            .formatted(UUID.randomUUID(), otherElderly, userIds.getFirst());
+    assertThat(push("care_memberships", "created", forgedMembership, pullTimestamp()).statusCode())
+        .isEqualTo(403);
+  }
+
+  @Test
+  void revokedMembershipInjectsElderlyAndChildEntitiesIntoIncrementalPullDeleted()
+      throws Exception {
+    UUID routineId = UUID.randomUUID();
+    assertThat(
+            push("routines", "created", routine(routineId, elderly, "DAILY", ""), pullTimestamp())
+                .statusCode())
+        .isEqualTo(200);
+
+    User caregiver = user();
+    caregiver.setRole(Role.CAREGIVER);
+    users.save(caregiver);
+    careMembershipService.upsertMembership(
+        elderly, caregiver.getId(), MembershipStatus.ACTIVE, Set.of(Role.CAREGIVER));
+
+    token = jwt.generateToken(new UserPrincipal(caregiver));
+    var initialPull = post("/api/sync/pull", "{}");
+    long cursor = ((Number) JsonPath.read(initialPull.body(), "$.data.timestamp")).longValue();
+    assertThat(
+            JsonPath.<List<String>>read(
+                initialPull.body(), "$.data.changes.elderlies.created[*].id"))
+        .contains(elderly.toString());
+    assertThat(
+            JsonPath.<List<String>>read(
+                initialPull.body(), "$.data.changes.routines.created[*].id"))
+        .contains(routineId.toString());
+
+    // Revoke membership and advance its updated_at slightly after cursor
+    jdbc.update(
+        "UPDATE care_memberships SET status = 'REVOKED', updated_at = (CURRENT_TIMESTAMP + interval '5 milliseconds') WHERE elderly_id = :elderly AND user_id = :user",
+        Map.of("elderly", elderly, "user", caregiver.getId()));
+
+    var incrementalPull = post("/api/sync/pull", "{\"lastPulledAt\":" + cursor + "}");
+    assertThat(
+            JsonPath.<List<String>>read(incrementalPull.body(), "$.data.changes.elderlies.deleted"))
+        .contains(elderly.toString());
+    assertThat(
+            JsonPath.<List<String>>read(incrementalPull.body(), "$.data.changes.routines.deleted"))
+        .contains(routineId.toString());
+  }
+
+  @Test
+  void dualRoleMembershipAllowsCaregiverUserToPushRoutinesAndLogs() throws Exception {
+    User dualUser = user();
+    dualUser.setRole(Role.CAREGIVER);
+    users.save(dualUser);
+    careMembershipService.upsertMembership(
+        elderly,
+        dualUser.getId(),
+        MembershipStatus.ACTIVE,
+        Set.of(Role.CAREGIVER, Role.FAMILY_COORDINATOR));
+
+    token = jwt.generateToken(new UserPrincipal(dualUser));
+    UUID routineId = UUID.randomUUID();
+    assertThat(
+            push("routines", "created", routine(routineId, elderly, "DAILY", ""), pullTimestamp())
+                .statusCode())
+        .isEqualTo(200);
+    String log =
+        """
+        {"id":"%s","elderly_id":"%s","caregiver_id":"%s","category":"GENERAL",
+         "notes":"Doble rol","recorded_at":1000,"raw_audio_transcript":null}
+        """
+            .formatted(UUID.randomUUID(), elderly, dualUser.getId());
+    assertThat(push("log_entries", "created", log, pullTimestamp()).statusCode()).isEqualTo(200);
   }
 
   private User user() {

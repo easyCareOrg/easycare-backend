@@ -1,10 +1,13 @@
 package com.oreodoble.kedeia_backend.sync;
 
+import com.oreodoble.kedeia_backend.model.CareMembership;
+import com.oreodoble.kedeia_backend.model.enums.Role;
 import com.oreodoble.kedeia_backend.security.UserPrincipal;
 import com.oreodoble.kedeia_backend.sync.dto.PushRequest;
 import com.oreodoble.kedeia_backend.sync.dto.TableChanges;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,7 +36,7 @@ public class SyncPushGuard {
           "handover_audios",
           "log_entries");
   private static final Set<String> READ_ONLY =
-      Set.of("users", "elderlies", "caregiver_assignments");
+      Set.of("users", "elderlies", "caregiver_assignments", "care_memberships");
   private static final Set<String> OWNER_ONLY = Set.of("medications", "prescriptions", "routines");
   private final NamedParameterJdbcTemplate jdbc;
 
@@ -122,13 +125,21 @@ public class SyncPushGuard {
             "SELECT family_coordinator_id FROM elderlies WHERE id=:id AND deleted_at IS NULL FOR UPDATE",
             Map.of("id", elderlyId));
     if (elderlies.isEmpty()) throw notFound();
-    boolean owner =
-        principal.getId().equals(uuid(elderlies.getFirst().get("family_coordinator_id")));
-    boolean assigned = assigned(elderlyId, principal.getId());
-    if (!owner && (!assigned || OWNER_ONLY.contains(table))) throw notFound();
+
+    Set<Role> actorRoles =
+        activeRolesOf(
+            elderlyId, principal.getId(), elderlies.getFirst().get("family_coordinator_id"));
+    boolean isCoordinator = actorRoles.contains(Role.FAMILY_COORDINATOR);
+    boolean isCaregiver = actorRoles.contains(Role.CAREGIVER);
+
+    if (!isCoordinator && (!isCaregiver || OWNER_ONLY.contains(table))) throw notFound();
     if (record.get("caregiver_id") != null) {
       UUID actor = uuid(record.get("caregiver_id"));
-      if (!actor.equals(principal.getId()) && !assigned(elderlyId, actor)) throw notFound();
+      if (!actor.equals(principal.getId())
+          && activeRolesOf(elderlyId, actor, elderlies.getFirst().get("family_coordinator_id"))
+              .isEmpty()) {
+        throw notFound();
+      }
       if (!table.equals("daily_tasks")) {
         if (existing == null && !actor.equals(principal.getId())) throw notFound();
         if (existing != null
@@ -175,11 +186,37 @@ public class SyncPushGuard {
     return record;
   }
 
-  private boolean assigned(UUID elderlyId, UUID userId) {
-    return !jdbc.queryForList(
-            "SELECT id FROM caregiver_assignments WHERE elderly_id=:elderly AND caregiver_id=:actor AND status='ACTIVE' AND deleted_at IS NULL",
-            Map.of("elderly", elderlyId, "actor", userId))
-        .isEmpty();
+  private Set<Role> activeRolesOf(UUID elderlyId, UUID userId, Object legacyCoordinatorId) {
+    var membershipRows =
+        jdbc.queryForList(
+            "SELECT roles, status, deleted_at FROM care_memberships WHERE elderly_id=:elderly AND user_id=:actor",
+            Map.of("elderly", elderlyId, "actor", userId));
+
+    if (!membershipRows.isEmpty()) {
+      Set<Role> activeRoles = EnumSet.noneOf(Role.class);
+      for (var row : membershipRows) {
+        if (row.get("deleted_at") == null
+            && "ACTIVE".equals(Objects.toString(row.get("status"), ""))) {
+          activeRoles.addAll(CareMembership.parseRoles(Objects.toString(row.get("roles"), "")));
+        }
+      }
+      return activeRoles;
+    }
+
+    // Fallback de transición para registros legacy insertados vía SQL crudo sin membresía aún
+    Set<Role> legacyRoles = EnumSet.noneOf(Role.class);
+    if (legacyCoordinatorId != null && userId.equals(uuid(legacyCoordinatorId))) {
+      legacyRoles.add(Role.FAMILY_COORDINATOR);
+    }
+    boolean assigned =
+        !jdbc.queryForList(
+                "SELECT id FROM caregiver_assignments WHERE elderly_id=:elderly AND caregiver_id=:actor AND status='ACTIVE' AND deleted_at IS NULL",
+                Map.of("elderly", elderlyId, "actor", userId))
+            .isEmpty();
+    if (assigned) {
+      legacyRoles.add(Role.CAREGIVER);
+    }
+    return legacyRoles;
   }
 
   private Map<String, Object> row(String table, String id, boolean lock) {

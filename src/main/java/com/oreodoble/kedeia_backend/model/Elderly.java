@@ -2,6 +2,7 @@ package com.oreodoble.kedeia_backend.model;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
@@ -26,6 +27,7 @@ import org.hibernate.annotations.SQLRestriction;
     sql =
         "UPDATE elderlies SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id=?")
 @SQLRestriction("deleted_at IS NULL")
+@EntityListeners(CareMembershipEntityListener.class)
 public class Elderly extends BaseEntity {
 
   @ManyToOne(fetch = FetchType.LAZY)

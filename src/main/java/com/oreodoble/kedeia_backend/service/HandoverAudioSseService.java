@@ -2,9 +2,12 @@ package com.oreodoble.kedeia_backend.service;
 
 import com.oreodoble.kedeia_backend.dto.handover.HandoverAudioResponse;
 import com.oreodoble.kedeia_backend.mapper.HandoverAudioMapper;
+import com.oreodoble.kedeia_backend.model.CareMembership;
 import com.oreodoble.kedeia_backend.model.CaregiverAssignment;
 import com.oreodoble.kedeia_backend.model.HandoverAudio;
 import com.oreodoble.kedeia_backend.model.enums.AssignmentStatus;
+import com.oreodoble.kedeia_backend.model.enums.MembershipStatus;
+import com.oreodoble.kedeia_backend.repository.CareMembershipRepository;
 import com.oreodoble.kedeia_backend.repository.CaregiverAssignmentRepository;
 import com.oreodoble.kedeia_backend.repository.HandoverAudioRepository;
 import java.util.HashSet;
@@ -30,6 +33,7 @@ public class HandoverAudioSseService {
   private static final long SSE_TIMEOUT_MS = 30 * 60 * 1000L;
 
   private final HandoverAudioRepository handoverAudioRepository;
+  private final CareMembershipRepository careMembershipRepository;
   private final CaregiverAssignmentRepository caregiverAssignmentRepository;
   private final CloudinaryStorageService cloudinaryStorageService;
   private final HandoverAudioMapper handoverAudioMapper;
@@ -78,6 +82,14 @@ public class HandoverAudioSseService {
               Set<UUID> recipients = new HashSet<>();
               if (audio.getCaregiver() != null && audio.getCaregiver().getId() != null) {
                 recipients.add(audio.getCaregiver().getId());
+              }
+              List<CareMembership> memberships =
+                  careMembershipRepository.findByElderlyIdAndStatus(
+                      elderlyId, MembershipStatus.ACTIVE);
+              for (CareMembership membership : memberships) {
+                if (membership.getUser() != null && membership.getUser().getId() != null) {
+                  recipients.add(membership.getUser().getId());
+                }
               }
               if (audio.getElderly().getFamilyCoordinator() != null
                   && audio.getElderly().getFamilyCoordinator().getId() != null) {
