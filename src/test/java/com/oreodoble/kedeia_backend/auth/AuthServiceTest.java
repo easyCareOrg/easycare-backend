@@ -13,6 +13,8 @@ import com.oreodoble.kedeia_backend.auth.dto.LoginRequest;
 import com.oreodoble.kedeia_backend.auth.dto.LogoutRequest;
 import com.oreodoble.kedeia_backend.auth.dto.RefreshTokenRequest;
 import com.oreodoble.kedeia_backend.auth.dto.RegisterRequest;
+import com.oreodoble.kedeia_backend.auth.google.GoogleIdTokenPayload;
+import com.oreodoble.kedeia_backend.auth.google.GoogleTokenVerifier;
 import com.oreodoble.kedeia_backend.model.RefreshToken;
 import com.oreodoble.kedeia_backend.model.User;
 import com.oreodoble.kedeia_backend.model.enums.Role;
@@ -44,6 +46,7 @@ class AuthServiceTest {
   @Mock private PasswordEncoder passwordEncoder;
   @Mock private JwtService jwtService;
   @Mock private AuthenticationManager authenticationManager;
+  @Mock private GoogleTokenVerifier googleTokenVerifier;
   @InjectMocks private AuthService authService;
 
   @Test
@@ -66,12 +69,44 @@ class AuthServiceTest {
 
     assertThat(response.accessToken()).isEqualTo("jwt-access-1");
     assertThat(response.refreshToken()).isNotBlank();
+    assertThat(response.onboardingComplete()).isTrue();
+    assertThat(response.role()).isEqualTo(Role.CAREGIVER);
 
     ArgumentCaptor<RefreshToken> captor = ArgumentCaptor.forClass(RefreshToken.class);
     verify(refreshTokenRepository).save(captor.capture());
     assertThat(captor.getValue().getTokenHash())
         .isEqualTo(AuthService.hashToken(response.refreshToken()))
         .isNotEqualTo(response.refreshToken());
+
+    ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
+    verify(userRepository).save(userCaptor.capture());
+    assertThat(userCaptor.getValue().isOnboardingComplete()).isTrue();
+  }
+
+  @Test
+  void registerWithoutRoleLeavesOnboardingIncomplete() {
+    RegisterRequest request =
+        new RegisterRequest("Ana", "García", "ana@kedeia.com", "password123", null);
+    when(userRepository.existsByEmail("ana@kedeia.com")).thenReturn(false);
+    when(passwordEncoder.encode("password123")).thenReturn("hashed-pw");
+    when(userRepository.save(any(User.class)))
+        .thenAnswer(
+            inv -> {
+              User u = inv.getArgument(0);
+              u.setId(UUID.randomUUID());
+              return u;
+            });
+    when(jwtService.generateToken(any(UserPrincipal.class))).thenReturn("jwt-access-new");
+
+    AuthResponse response = authService.register(request);
+
+    assertThat(response.role()).isNull();
+    assertThat(response.onboardingComplete()).isFalse();
+
+    ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
+    verify(userRepository).save(userCaptor.capture());
+    assertThat(userCaptor.getValue().getRole()).isNull();
+    assertThat(userCaptor.getValue().isOnboardingComplete()).isFalse();
   }
 
   @Test
@@ -89,6 +124,89 @@ class AuthServiceTest {
     verify(refreshTokenRepository).revokeAllActiveByUserId(eq(user.getId()), any());
     assertThat(response.accessToken()).isEqualTo("jwt-login-1");
     assertThat(response.refreshToken()).isNotBlank();
+  }
+
+  @Test
+  void loginWithGoogleCreatesNewUserWithoutRoleAndOnboardingIncomplete() {
+    when(googleTokenVerifier.verify("valid-id-token"))
+        .thenReturn(
+            new GoogleIdTokenPayload("google-sub-1", "ana@gmail.com", true, "Ana", "García"));
+    when(userRepository.findByGoogleSub("google-sub-1")).thenReturn(Optional.empty());
+    when(userRepository.findByEmail("ana@gmail.com")).thenReturn(Optional.empty());
+    when(userRepository.save(any(User.class)))
+        .thenAnswer(
+            inv -> {
+              User u = inv.getArgument(0);
+              u.setId(UUID.randomUUID());
+              return u;
+            });
+    when(jwtService.generateToken(any(UserPrincipal.class))).thenReturn("jwt-google-new");
+
+    AuthResponse response = authService.loginWithGoogle("valid-id-token");
+
+    assertThat(response.accessToken()).isEqualTo("jwt-google-new");
+    assertThat(response.role()).isNull();
+    assertThat(response.onboardingComplete()).isFalse();
+    assertThat(response.email()).isEqualTo("ana@gmail.com");
+
+    ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
+    verify(userRepository).save(userCaptor.capture());
+    User created = userCaptor.getValue();
+    assertThat(created.getGoogleSub()).isEqualTo("google-sub-1");
+    assertThat(created.getPasswordHash()).isNull();
+    assertThat(created.getRole()).isNull();
+    assertThat(created.isOnboardingComplete()).isFalse();
+  }
+
+  @Test
+  void loginWithGoogleLinksExistingPasswordAccount() {
+    User existing = sampleUser();
+    existing.setGoogleSub(null);
+    when(googleTokenVerifier.verify("valid-id-token"))
+        .thenReturn(
+            new GoogleIdTokenPayload(
+                "google-sub-2", "carlos@kedeia.com", true, "Carlos", "Martínez"));
+    when(userRepository.findByGoogleSub("google-sub-2")).thenReturn(Optional.empty());
+    when(userRepository.findByEmail("carlos@kedeia.com")).thenReturn(Optional.of(existing));
+    when(userRepository.save(existing)).thenReturn(existing);
+    when(jwtService.generateToken(any(UserPrincipal.class))).thenReturn("jwt-google-link");
+
+    AuthResponse response = authService.loginWithGoogle("valid-id-token");
+
+    assertThat(existing.getGoogleSub()).isEqualTo("google-sub-2");
+    assertThat(response.onboardingComplete()).isTrue();
+    assertThat(response.role()).isEqualTo(Role.CAREGIVER);
+    assertThat(response.accessToken()).isEqualTo("jwt-google-link");
+    verify(userRepository).save(existing);
+  }
+
+  @Test
+  void loginWithGoogleRejectsUnverifiedEmail() {
+    when(googleTokenVerifier.verify("token"))
+        .thenReturn(new GoogleIdTokenPayload("sub", "x@gmail.com", false, "X", "Y"));
+
+    assertThatThrownBy(() -> authService.loginWithGoogle("token"))
+        .isInstanceOf(ResponseStatusException.class)
+        .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+        .isEqualTo(HttpStatus.UNAUTHORIZED);
+
+    verify(userRepository, never()).save(any());
+  }
+
+  @Test
+  void loginWithGoogleRejectsEmailLinkedToDifferentGoogleSub() {
+    User existing = sampleUser();
+    existing.setGoogleSub("other-sub");
+    when(googleTokenVerifier.verify("token"))
+        .thenReturn(
+            new GoogleIdTokenPayload("new-sub", "carlos@kedeia.com", true, "Carlos", "Martínez"));
+    when(userRepository.findByGoogleSub("new-sub")).thenReturn(Optional.empty());
+    when(userRepository.findByEmail("carlos@kedeia.com")).thenReturn(Optional.of(existing));
+
+    assertThatThrownBy(() -> authService.loginWithGoogle("token"))
+        .isInstanceOf(ResponseStatusException.class)
+        .extracting(ex -> ((ResponseStatusException) ex).getStatusCode())
+        .isEqualTo(HttpStatus.CONFLICT);
   }
 
   @Test
@@ -265,6 +383,7 @@ class AuthServiceTest {
             .email("carlos@kedeia.com")
             .passwordHash("hashed")
             .role(Role.CAREGIVER)
+            .onboardingComplete(true)
             .build();
     user.setId(UUID.randomUUID());
     return user;

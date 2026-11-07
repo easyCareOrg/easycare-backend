@@ -69,6 +69,7 @@ public class GlobalExceptionHandler {
   // es un conflicto de datos, no un fallo del servidor
   @ExceptionHandler(DataIntegrityViolationException.class)
   public ResponseEntity<ApiResponse<Void>> handleDataIntegrity(DataIntegrityViolationException ex) {
+    LOGGER.warn("Conflicto de integridad en BD: {}", ex.getMostSpecificCause().getMessage());
     return ResponseEntity.status(HttpStatus.CONFLICT)
         .body(ApiResponse.error(HttpStatus.CONFLICT, "El registro entra en conflicto con otro"));
   }

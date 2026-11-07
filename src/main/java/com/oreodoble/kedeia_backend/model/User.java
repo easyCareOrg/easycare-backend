@@ -36,10 +36,29 @@ public class User extends BaseEntity {
   @Column(nullable = false, unique = true)
   private String email;
 
-  @Column(name = "password_hash", nullable = false)
+  /** Null for Google-only accounts that never set a password. */
+  @Column(name = "password_hash")
   private String passwordHash;
 
+  /**
+   * Legacy account-level role. Null for new users created via Google until onboarding assigns
+   * membership roles.
+   */
   @Enumerated(EnumType.STRING)
-  @Column(nullable = false)
   private Role role;
+
+  /** Google ID token subject; unique when present. */
+  @Column(name = "google_sub", unique = true)
+  private String googleSub;
+
+  /**
+   * False for newly created Google users until they finish the first onboarding step. DB default
+   * true keeps existing rows onboarded when the column is added via ddl-auto.
+   */
+  @Builder.Default
+  @Column(
+      name = "onboarding_complete",
+      nullable = false,
+      columnDefinition = "boolean not null default true")
+  private boolean onboardingComplete = false;
 }

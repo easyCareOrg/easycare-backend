@@ -1,6 +1,7 @@
 package com.oreodoble.kedeia_backend.auth;
 
 import com.oreodoble.kedeia_backend.auth.dto.AuthResponse;
+import com.oreodoble.kedeia_backend.auth.dto.GoogleAuthRequest;
 import com.oreodoble.kedeia_backend.auth.dto.LoginRequest;
 import com.oreodoble.kedeia_backend.auth.dto.LogoutRequest;
 import com.oreodoble.kedeia_backend.auth.dto.RefreshTokenRequest;
@@ -36,6 +37,12 @@ public class AuthController {
   @Operation(summary = "Iniciar sesión y obtener un JWT y refresh token")
   public ApiResponse<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
     return ApiResponse.ok(authService.login(request));
+  }
+
+  @PostMapping("/google")
+  @Operation(summary = "Iniciar sesión o registrarse con un ID token de Google")
+  public ApiResponse<AuthResponse> google(@Valid @RequestBody GoogleAuthRequest request) {
+    return ApiResponse.ok(authService.loginWithGoogle(request.idToken()));
   }
 
   @PostMapping("/refresh")

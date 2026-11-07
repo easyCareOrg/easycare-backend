@@ -28,14 +28,18 @@ public class JwtService {
     Date now = new Date();
     Date expiry = new Date(now.getTime() + expirationMs);
 
-    return Jwts.builder()
-        .subject(principal.getEmail())
-        .claim("userId", principal.getId().toString())
-        .claim("role", principal.getRole().name())
-        .issuedAt(now)
-        .expiration(expiry)
-        .signWith(signingKey)
-        .compact();
+    var builder =
+        Jwts.builder()
+            .subject(principal.getEmail())
+            .claim("userId", principal.getId().toString())
+            .issuedAt(now)
+            .expiration(expiry);
+
+    if (principal.getRole() != null) {
+      builder.claim("role", principal.getRole().name());
+    }
+
+    return builder.signWith(signingKey).compact();
   }
 
   public String extractEmail(String token) {

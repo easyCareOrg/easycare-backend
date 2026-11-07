@@ -3,7 +3,6 @@ package com.oreodoble.kedeia_backend.auth.dto;
 import com.oreodoble.kedeia_backend.model.enums.Role;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 public record RegisterRequest(
@@ -13,4 +12,7 @@ public record RegisterRequest(
     @NotBlank(message = "La contraseña es obligatoria")
         @Size(min = 8, message = "La contraseña debe tener al menos 8 caracteres")
         String password,
-    @NotNull(message = "El rol es obligatorio") Role role) {}
+    /**
+     * Null for unified onboarding; when present, legacy accounts are treated as already onboarded.
+     */
+    Role role) {}
