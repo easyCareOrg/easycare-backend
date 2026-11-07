@@ -11,7 +11,8 @@ public record AuthResponse(
     String email,
     String firstName,
     String lastName,
-    Role role) {
+    Role role,
+    boolean onboardingComplete) {
 
   public static AuthResponse of(
       String accessToken,
@@ -20,8 +21,17 @@ public record AuthResponse(
       String email,
       String firstName,
       String lastName,
-      Role role) {
+      Role role,
+      boolean onboardingComplete) {
     return new AuthResponse(
-        accessToken, refreshToken, "Bearer", userId, email, firstName, lastName, role);
+        accessToken,
+        refreshToken,
+        "Bearer",
+        userId,
+        email,
+        firstName,
+        lastName,
+        role,
+        onboardingComplete);
   }
 }

@@ -1068,6 +1068,7 @@ public class DatabaseSeeder implements CommandLineRunner {
             .email(seed.email())
             .passwordHash(passwordHash)
             .role(role)
+            .onboardingComplete(true)
             .build());
   }
 

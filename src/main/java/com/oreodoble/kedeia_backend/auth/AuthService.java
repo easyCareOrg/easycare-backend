@@ -5,6 +5,8 @@ import com.oreodoble.kedeia_backend.auth.dto.LoginRequest;
 import com.oreodoble.kedeia_backend.auth.dto.LogoutRequest;
 import com.oreodoble.kedeia_backend.auth.dto.RefreshTokenRequest;
 import com.oreodoble.kedeia_backend.auth.dto.RegisterRequest;
+import com.oreodoble.kedeia_backend.auth.google.GoogleIdTokenPayload;
+import com.oreodoble.kedeia_backend.auth.google.GoogleTokenVerifier;
 import com.oreodoble.kedeia_backend.model.RefreshToken;
 import com.oreodoble.kedeia_backend.model.User;
 import com.oreodoble.kedeia_backend.repository.RefreshTokenRepository;
@@ -20,6 +22,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -43,6 +46,7 @@ public class AuthService {
   private final PasswordEncoder passwordEncoder;
   private final JwtService jwtService;
   private final AuthenticationManager authenticationManager;
+  private final GoogleTokenVerifier googleTokenVerifier;
 
   @Value("${app.jwt.refresh-expiration-ms:2592000000}")
   private long refreshExpirationMs = 2_592_000_000L;
@@ -57,6 +61,9 @@ public class AuthService {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "El email ya está registrado");
     }
 
+    // Unified with Google: no role → incomplete onboarding. Explicit role keeps legacy complete
+    // path.
+    boolean hasExplicitRole = request.role() != null;
     User user =
         User.builder()
             .firstName(request.firstName())
@@ -64,6 +71,7 @@ public class AuthService {
             .email(normalizedEmail)
             .passwordHash(passwordEncoder.encode(request.password()))
             .role(request.role())
+            .onboardingComplete(hasExplicitRole)
             .build();
 
     User saved = userRepository.save(user);
@@ -86,6 +94,59 @@ public class AuthService {
 
     refreshTokenRepository.revokeAllActiveByUserId(user.getId(), LocalDateTime.now(ZoneOffset.UTC));
     return issueTokensForUser(user);
+  }
+
+  @Transactional
+  public AuthResponse loginWithGoogle(String idToken) {
+    GoogleIdTokenPayload payload = googleTokenVerifier.verify(idToken);
+
+    if (!payload.emailVerified()) {
+      throw new ResponseStatusException(
+          HttpStatus.UNAUTHORIZED, "El email de Google no está verificado");
+    }
+
+    String normalizedEmail = payload.email().toLowerCase().trim();
+    User user =
+        userRepository
+            .findByGoogleSub(payload.subject())
+            .orElseGet(() -> resolveOrCreateGoogleUser(payload, normalizedEmail));
+
+    refreshTokenRepository.revokeAllActiveByUserId(user.getId(), LocalDateTime.now(ZoneOffset.UTC));
+    return issueTokensForUser(user);
+  }
+
+  private User resolveOrCreateGoogleUser(GoogleIdTokenPayload payload, String normalizedEmail) {
+    Optional<User> byEmail = userRepository.findByEmail(normalizedEmail);
+    if (byEmail.isPresent()) {
+      User existing = byEmail.get();
+      if (existing.getGoogleSub() != null && !existing.getGoogleSub().equals(payload.subject())) {
+        throw new ResponseStatusException(
+            HttpStatus.CONFLICT, "Este email ya está vinculado a otra cuenta de Google");
+      }
+      existing.setGoogleSub(payload.subject());
+      return userRepository.save(existing);
+    }
+
+    String firstName =
+        payload.givenName() != null && !payload.givenName().isBlank()
+            ? payload.givenName().trim()
+            : "Usuario";
+    String lastName =
+        payload.familyName() != null && !payload.familyName().isBlank()
+            ? payload.familyName().trim()
+            : "Google";
+
+    User created =
+        User.builder()
+            .firstName(firstName)
+            .lastName(lastName)
+            .email(normalizedEmail)
+            .passwordHash(null)
+            .role(null)
+            .googleSub(payload.subject())
+            .onboardingComplete(false)
+            .build();
+    return userRepository.save(created);
   }
 
   @Transactional(noRollbackFor = ResponseStatusException.class)
@@ -174,7 +235,8 @@ public class AuthService {
             });
   }
 
-  private AuthResponse issueTokensForUser(User user) {
+  /** Issues a fresh access + refresh token pair for the given user (e.g. after onboarding). */
+  public AuthResponse issueTokensForUser(User user) {
     UserPrincipal principal = new UserPrincipal(user);
     String accessToken = jwtService.generateToken(principal);
     String rawRefreshToken = createRefreshToken(user);
@@ -186,7 +248,8 @@ public class AuthService {
         user.getEmail(),
         user.getFirstName(),
         user.getLastName(),
-        user.getRole());
+        user.getRole(),
+        user.isOnboardingComplete());
   }
 
   private String createRefreshToken(User user) {
