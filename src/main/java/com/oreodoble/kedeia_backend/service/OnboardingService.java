@@ -123,6 +123,53 @@ public class OnboardingService {
                 .expiresAt(now.plusDays(INVITE_TTL_DAYS))
                 .build());
 
+    return toInvitationResponse(invitation, elderly);
+  }
+
+  @Transactional
+  public List<InvitationResponse> listPendingInvitations(UUID elderlyId, UUID userId) {
+    Elderly elderly = elderlyAccessService.findOwnedBy(elderlyId, userId);
+    LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+
+    List<CareInvitation> invitations =
+        invitationRepository.findAllByElderlyIdAndStatusOrderByCreatedAtDesc(
+            elderlyId, InvitationStatus.PENDING);
+
+    return invitations.stream()
+        .filter(
+            invitation -> {
+              if (!invitation.getExpiresAt().isAfter(now)) {
+                invitation.setStatus(InvitationStatus.EXPIRED);
+                invitationRepository.save(invitation);
+                return false;
+              }
+              return true;
+            })
+        .map(invitation -> toInvitationResponse(invitation, elderly))
+        .toList();
+  }
+
+  @Transactional
+  public void revokeInvitation(UUID elderlyId, UUID invitationId, UUID userId) {
+    elderlyAccessService.findOwnedBy(elderlyId, userId);
+
+    CareInvitation invitation =
+        invitationRepository
+            .findByIdAndElderlyId(invitationId, elderlyId)
+            .orElseThrow(
+                () ->
+                    new ResponseStatusException(HttpStatus.NOT_FOUND, "Invitación no encontrada"));
+
+    if (invitation.getStatus() != InvitationStatus.PENDING) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "Solo se pueden cancelar invitaciones pendientes");
+    }
+
+    invitation.setStatus(InvitationStatus.REVOKED);
+    invitationRepository.save(invitation);
+  }
+
+  private InvitationResponse toInvitationResponse(CareInvitation invitation, Elderly elderly) {
     return new InvitationResponse(
         invitation.getId(),
         invitation.getCode(),
@@ -158,6 +205,11 @@ public class OnboardingService {
       invitation.setStatus(InvitationStatus.EXPIRED);
       invitationRepository.save(invitation);
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "La invitación ha caducado");
+    }
+    if (invitation.getCreatedByUser() != null
+        && user.getId().equals(invitation.getCreatedByUser().getId())) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "No puedes canjear una invitación creada por ti mismo");
     }
 
     Set<Role> roles = CareMembership.parseRoles(invitation.getRoles());

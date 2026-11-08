@@ -156,6 +156,9 @@ public class SyncService {
       }
     }
 
+    Set<UUID> fullSyncElderlyIds = new HashSet<>();
+    Set<UUID> fullSyncUserIds = new HashSet<>();
+
     if (since != null) {
       var sinceParams = new MapSqlParameterSource("userId", userId).addValue("since", since);
       List<UUID> revoked =
@@ -170,45 +173,74 @@ public class SyncService {
               (rs, rowNum) -> SyncTimestamps.parseUuid(rs.getObject("elderly_id")));
       revokedElderlyIds.addAll(revoked);
       revokedElderlyIds.removeAll(elderlyIds);
+
+      List<UUID> newlyActivated =
+          jdbc.query(
+              """
+              SELECT DISTINCT elderly_id FROM care_memberships
+              WHERE user_id = :userId
+                AND status = 'ACTIVE'
+                AND deleted_at IS NULL
+                AND updated_at > CAST(:since AS timestamp)
+              """,
+              sinceParams,
+              (rs, rowNum) -> SyncTimestamps.parseUuid(rs.getObject("elderly_id")));
+      fullSyncElderlyIds.addAll(newlyActivated);
+      fullSyncElderlyIds.retainAll(elderlyIds);
     }
 
     if (!elderlyIds.isEmpty()) {
-      @SuppressWarnings("unchecked")
-      List<Object> relatedUsers =
-          entityManager
-              .createNativeQuery(
-                  """
-                  SELECT user_id FROM care_memberships
-                  WHERE elderly_id IN (:elderlyIds)
-                    AND deleted_at IS NULL
-                  UNION
-                  SELECT family_coordinator_id FROM elderlies
-                  WHERE id IN (:elderlyIds)
-                  UNION
-                  SELECT caregiver_id FROM caregiver_assignments
-                  WHERE elderly_id IN (:elderlyIds)
-                  """)
-              .setParameter("elderlyIds", elderlyIds)
-              .getResultList();
-
-      for (Object id : relatedUsers) {
-        if (id != null) {
-          userIds.add(SyncTimestamps.parseUuid(id));
-        }
-      }
+      userIds.addAll(resolveRelatedUsers(elderlyIds));
+    }
+    if (!fullSyncElderlyIds.isEmpty()) {
+      fullSyncUserIds.addAll(resolveRelatedUsers(fullSyncElderlyIds));
     }
 
-    return new SyncScope(elderlyIds, userIds, revokedElderlyIds);
+    return new SyncScope(
+        elderlyIds, userIds, revokedElderlyIds, fullSyncElderlyIds, fullSyncUserIds);
+  }
+
+  @SuppressWarnings("unchecked")
+  private Set<UUID> resolveRelatedUsers(Set<UUID> targetElderlyIds) {
+    Set<UUID> result = new HashSet<>();
+    if (targetElderlyIds.isEmpty()) {
+      return result;
+    }
+    List<Object> relatedUsers =
+        entityManager
+            .createNativeQuery(
+                """
+                SELECT user_id FROM care_memberships
+                WHERE elderly_id IN (:elderlyIds)
+                  AND deleted_at IS NULL
+                UNION
+                SELECT family_coordinator_id FROM elderlies
+                WHERE id IN (:elderlyIds)
+                UNION
+                SELECT caregiver_id FROM caregiver_assignments
+                WHERE elderly_id IN (:elderlyIds)
+                """)
+            .setParameter("elderlyIds", targetElderlyIds)
+            .getResultList();
+
+    for (Object id : relatedUsers) {
+      if (id != null) {
+        result.add(SyncTimestamps.parseUuid(id));
+      }
+    }
+    return result;
   }
 
   private TableChanges pullTable(String table, LocalDateTime since, SyncScope scope) {
     List<Map<String, Object>> rows = fetchRows(table, since, scope);
     TableChanges changes = TableChanges.empty();
     Set<String> deletedSet = new LinkedHashSet<>();
+    Set<String> seenIds = new HashSet<>();
 
     for (Map<String, Object> row : rows) {
       Object deletedAt = row.get("deleted_at");
       String id = SyncTimestamps.uuidToString(row.get("id"));
+      seenIds.add(id);
 
       if (deletedAt != null) {
         if (since != null) {
@@ -226,6 +258,50 @@ public class SyncService {
         changes.getCreated().add(record);
       } else {
         changes.getUpdated().add(record);
+      }
+    }
+
+    boolean needsCircleSnapshot =
+        since != null
+            && ("users".equals(table)
+                ? !scope.fullSyncUserIds().isEmpty()
+                : !scope.fullSyncElderlyIds().isEmpty());
+    if (needsCircleSnapshot) {
+      SyncScope snapshotScope =
+          new SyncScope(
+              scope.fullSyncElderlyIds(), scope.fullSyncUserIds(), Set.of(), Set.of(), Set.of());
+      for (Map<String, Object> snapshotRow : fetchRows(table, null, snapshotScope)) {
+        if (snapshotRow.get("deleted_at") != null) {
+          continue;
+        }
+        String id = SyncTimestamps.uuidToString(snapshotRow.get("id"));
+        if (seenIds.add(id)) {
+          changes.getCreated().add(toWatermelonRecord(table, snapshotRow));
+        }
+      }
+    }
+
+    boolean needsCircleSnapshot =
+        since != null
+            && ("users".equals(table)
+                ? !scope.fullSyncUserIds().isEmpty()
+                : !scope.fullSyncElderlyIds().isEmpty());
+    if (needsCircleSnapshot) {
+      SyncScope snapshotScope =
+          new SyncScope(
+              scope.fullSyncElderlyIds(),
+              scope.fullSyncUserIds(),
+              Set.of(),
+              Set.of(),
+              Set.of());
+      for (Map<String, Object> snapshotRow : fetchRows(table, null, snapshotScope)) {
+        if (snapshotRow.get("deleted_at") != null) {
+          continue;
+        }
+        String id = SyncTimestamps.uuidToString(snapshotRow.get("id"));
+        if (seenIds.add(id)) {
+          changes.getCreated().add(toWatermelonRecord(table, snapshotRow));
+        }
       }
     }
 
@@ -1369,5 +1445,10 @@ public class SyncService {
         org.springframework.http.HttpStatus.BAD_REQUEST, "Booleano no válido.");
   }
 
-  private record SyncScope(Set<UUID> elderlyIds, Set<UUID> userIds, Set<UUID> revokedElderlyIds) {}
+  private record SyncScope(
+      Set<UUID> elderlyIds,
+      Set<UUID> userIds,
+      Set<UUID> revokedElderlyIds,
+      Set<UUID> fullSyncElderlyIds,
+      Set<UUID> fullSyncUserIds) {}
 }
