@@ -289,11 +289,7 @@ public class SyncService {
     if (needsCircleSnapshot) {
       SyncScope snapshotScope =
           new SyncScope(
-              scope.fullSyncElderlyIds(),
-              scope.fullSyncUserIds(),
-              Set.of(),
-              Set.of(),
-              Set.of());
+              scope.fullSyncElderlyIds(), scope.fullSyncUserIds(), Set.of(), Set.of(), Set.of());
       for (Map<String, Object> snapshotRow : fetchRows(table, null, snapshotScope)) {
         if (snapshotRow.get("deleted_at") != null) {
           continue;

@@ -10,4 +10,3 @@ public record UpdateElderlyRequest(
     @PastOrPresent(message = "La fecha de nacimiento no puede ser futura") LocalDate birthDate,
     String bloodType,
     String allergies) {}
-
