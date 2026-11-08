@@ -111,7 +111,8 @@ class SyncPushGuardCareMembershipTest {
     changes.setUpdated(List.of(updatedPayload));
     request.setChanges(Map.of("care_memberships", changes));
 
-    assertThatCode(() -> guard.validate(principalOf(coordinatorId, Role.FAMILY_COORDINATOR), request))
+    assertThatCode(
+            () -> guard.validate(principalOf(coordinatorId, Role.FAMILY_COORDINATOR), request))
         .doesNotThrowAnyException();
   }
 

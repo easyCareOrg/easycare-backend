@@ -893,9 +893,7 @@ public class SyncService {
     boolean activeCaregiver =
         status == MembershipStatus.ACTIVE && parsedRoles.contains(Role.CAREGIVER);
     var assignmentParams =
-        new MapSqlParameterSource()
-            .addValue("elderlyId", elderlyId)
-            .addValue("userId", userId);
+        new MapSqlParameterSource().addValue("elderlyId", elderlyId).addValue("userId", userId);
 
     if (activeCaregiver) {
       int updatedAssignments =

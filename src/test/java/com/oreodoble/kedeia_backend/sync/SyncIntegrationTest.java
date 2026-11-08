@@ -527,7 +527,8 @@ class SyncIntegrationTest {
     assertThat(push("care_memberships", "updated", selfDualRole, pullTimestamp()).statusCode())
         .isEqualTo(200);
 
-    // 3. Coordinator adds a caregiver via sync push, caregiver pulls, then coordinator revokes via push
+    // 3. Coordinator adds a caregiver via sync push, caregiver pulls, then coordinator revokes via
+    // push
     User caregiver = user();
     caregiver.setRole(Role.CAREGIVER);
     users.save(caregiver);
