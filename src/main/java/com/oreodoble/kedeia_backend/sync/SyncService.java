@@ -281,26 +281,6 @@ public class SyncService {
       }
     }
 
-    boolean needsCircleSnapshot =
-        since != null
-            && ("users".equals(table)
-                ? !scope.fullSyncUserIds().isEmpty()
-                : !scope.fullSyncElderlyIds().isEmpty());
-    if (needsCircleSnapshot) {
-      SyncScope snapshotScope =
-          new SyncScope(
-              scope.fullSyncElderlyIds(), scope.fullSyncUserIds(), Set.of(), Set.of(), Set.of());
-      for (Map<String, Object> snapshotRow : fetchRows(table, null, snapshotScope)) {
-        if (snapshotRow.get("deleted_at") != null) {
-          continue;
-        }
-        String id = SyncTimestamps.uuidToString(snapshotRow.get("id"));
-        if (seenIds.add(id)) {
-          changes.getCreated().add(toWatermelonRecord(table, snapshotRow));
-        }
-      }
-    }
-
     if (since != null && !scope.revokedElderlyIds().isEmpty()) {
       deletedSet.addAll(fetchRevokedIds(table, scope.revokedElderlyIds()));
     }
