@@ -1,6 +1,7 @@
 package com.oreodoble.kedeia_backend.sync;
 
 import com.oreodoble.kedeia_backend.model.CareMembership;
+import com.oreodoble.kedeia_backend.model.enums.MembershipStatus;
 import com.oreodoble.kedeia_backend.model.enums.Role;
 import com.oreodoble.kedeia_backend.security.UserPrincipal;
 import com.oreodoble.kedeia_backend.sync.dto.PushRequest;
@@ -9,6 +10,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -26,6 +28,7 @@ import org.springframework.web.server.ResponseStatusException;
 public class SyncPushGuard {
   private static final Set<String> WRITABLE =
       Set.of(
+          "care_memberships",
           "medications",
           "prescriptions",
           "routines",
@@ -36,8 +39,9 @@ public class SyncPushGuard {
           "handover_audios",
           "log_entries");
   private static final Set<String> READ_ONLY =
-      Set.of("users", "elderlies", "caregiver_assignments", "care_memberships");
-  private static final Set<String> OWNER_ONLY = Set.of("medications", "prescriptions", "routines");
+      Set.of("users", "elderlies", "caregiver_assignments");
+  private static final Set<String> OWNER_ONLY =
+      Set.of("care_memberships", "medications", "prescriptions", "routines");
   private final NamedParameterJdbcTemplate jdbc;
 
   public void validate(UserPrincipal principal, PushRequest request) {
@@ -92,6 +96,7 @@ public class SyncPushGuard {
       }
     }
     if (!conflicts.isEmpty()) throw new SyncConflictException(conflicts);
+    validateCareMembershipCoordinatorInvariants(request, pending);
   }
 
   private void conflict(
@@ -133,6 +138,21 @@ public class SyncPushGuard {
     boolean isCaregiver = actorRoles.contains(Role.CAREGIVER);
 
     if (!isCoordinator && (!isCaregiver || OWNER_ONLY.contains(table))) throw notFound();
+    if (table.equals("care_memberships") && record != existing) {
+      UUID memberUserId = uuid(record.get("user_id"));
+      if (existing != null && !memberUserId.equals(uuid(existing.get("user_id")))) {
+        throw badRequest("No se puede reasignar el usuario de una membresía.");
+      }
+      Map<String, Object> targetUser = row("users", memberUserId.toString(), false);
+      if (targetUser == null || targetUser.get("deleted_at") != null) {
+        throw badRequest("Usuario de membresía no válido.");
+      }
+      MembershipStatus status = parseMembershipStatus(record.get("status"));
+      Set<Role> parsedRoles = CareMembership.parseRoles(Objects.toString(record.get("roles"), ""));
+      if (status == MembershipStatus.ACTIVE && parsedRoles.isEmpty()) {
+        throw badRequest("Una membresía activa debe incluir al menos un rol válido.");
+      }
+    }
     if (record.get("caregiver_id") != null) {
       UUID actor = uuid(record.get("caregiver_id"));
       if (!actor.equals(principal.getId())
@@ -242,5 +262,95 @@ public class SyncPushGuard {
   private ResponseStatusException notFound() {
     return new ResponseStatusException(
         HttpStatus.NOT_FOUND, "Registro no encontrado en tu ámbito.");
+  }
+
+  private MembershipStatus parseMembershipStatus(Object rawStatus) {
+    try {
+      return MembershipStatus.valueOf(Objects.toString(rawStatus, "").trim().toUpperCase());
+    } catch (IllegalArgumentException ex) {
+      throw badRequest("Estado de membresía no válido.");
+    }
+  }
+
+  private record EffectiveMembership(
+      String id, Set<Role> roles, MembershipStatus status, boolean deleted) {}
+
+  private void validateCareMembershipCoordinatorInvariants(
+      PushRequest request, Map<String, Map<String, Map<String, Object>>> pending) {
+    if (!pending.containsKey("care_memberships")) {
+      return;
+    }
+    Map<String, Map<String, Object>> upserts = pending.get("care_memberships");
+    List<String> deletedList = request.getChanges().get("care_memberships").getDeleted();
+    Set<String> deletedIds = deletedList == null ? Set.of() : new HashSet<>(deletedList);
+
+    Set<UUID> affectedElderlyIds = new HashSet<>();
+    for (var record : upserts.values()) {
+      affectedElderlyIds.add(uuid(record.get("elderly_id")));
+    }
+    for (String deletedId : deletedIds) {
+      Map<String, Object> existing = row("care_memberships", deletedId, true);
+      if (existing != null) {
+        affectedElderlyIds.add(uuid(existing.get("elderly_id")));
+      }
+    }
+
+    for (UUID elderlyId : affectedElderlyIds.stream().sorted().toList()) {
+      var dbRows =
+          jdbc.queryForList(
+              "SELECT id, user_id, roles, status, deleted_at FROM care_memberships WHERE elderly_id = :elderlyId FOR UPDATE",
+              Map.of("elderlyId", elderlyId));
+
+      Map<UUID, EffectiveMembership> byUser = new HashMap<>();
+      for (var dbRow : dbRows) {
+        String rowId = uuid(dbRow.get("id")).toString();
+        UUID rowUserId = uuid(dbRow.get("user_id"));
+        Set<Role> rowRoles = CareMembership.parseRoles(Objects.toString(dbRow.get("roles"), ""));
+        MembershipStatus rowStatus = parseMembershipStatus(dbRow.get("status"));
+        boolean isDeleted = dbRow.get("deleted_at") != null || deletedIds.contains(rowId);
+        byUser.put(rowUserId, new EffectiveMembership(rowId, rowRoles, rowStatus, isDeleted));
+      }
+
+      if (dbRows.isEmpty()) {
+        var elderlyRows =
+            jdbc.queryForList(
+                "SELECT family_coordinator_id FROM elderlies WHERE id = :id AND deleted_at IS NULL",
+                Map.of("id", elderlyId));
+        if (!elderlyRows.isEmpty() && elderlyRows.getFirst().get("family_coordinator_id") != null) {
+          UUID legacyCoord = uuid(elderlyRows.getFirst().get("family_coordinator_id"));
+          byUser.put(
+              legacyCoord,
+              new EffectiveMembership(
+                  "", EnumSet.of(Role.FAMILY_COORDINATOR), MembershipStatus.ACTIVE, false));
+        }
+      }
+
+      for (var entry : upserts.entrySet()) {
+        var record = entry.getValue();
+        if (!elderlyId.equals(uuid(record.get("elderly_id")))) {
+          continue;
+        }
+        UUID recordUserId = uuid(record.get("user_id"));
+        Set<Role> recordRoles =
+            CareMembership.parseRoles(Objects.toString(record.get("roles"), ""));
+        MembershipStatus recordStatus = parseMembershipStatus(record.get("status"));
+        byUser.put(
+            recordUserId,
+            new EffectiveMembership(entry.getKey(), recordRoles, recordStatus, false));
+      }
+
+      long activeCoordinators =
+          byUser.values().stream()
+              .filter(
+                  m ->
+                      !m.deleted()
+                          && m.status() == MembershipStatus.ACTIVE
+                          && m.roles().contains(Role.FAMILY_COORDINATOR))
+              .count();
+
+      if (activeCoordinators < 1) {
+        throw badRequest("El adulto mayor debe conservar al menos un coordinador familiar activo.");
+      }
+    }
   }
 }
