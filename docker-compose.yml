@@ -1,18 +1,18 @@
 services:
   db:
     image: postgres:17
-    container_name: kedeia-postgres
+    container_name: easycare-postgres
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: root
-      POSTGRES_DB: kedeia_db
+      POSTGRES_DB: easycare_db
     ports:
       - "5440:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d kedeia_db"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d easycare_db"]
       interval: 2s
       timeout: 3s
       retries: 15
