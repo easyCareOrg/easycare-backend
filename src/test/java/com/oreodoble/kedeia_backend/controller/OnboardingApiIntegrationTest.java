@@ -258,6 +258,235 @@ class OnboardingApiIntegrationTest {
     assertThat(remainingElderly).isZero();
   }
 
+  @Test
+  void coordinatorCanListAndRevokePendingInvitationsWhileCaregiverIsForbidden() throws Exception {
+    User coordinator = createIncompleteUser();
+    String coordinatorToken = jwtService.generateToken(new UserPrincipal(coordinator));
+
+    HttpResponse<String> circle =
+        post(
+            coordinatorToken,
+            "/api/onboarding/create-circle",
+            """
+            {
+              "firstName": "Carmen",
+              "lastName": "Vega",
+              "alsoCaregiver": false
+            }
+            """);
+    assertThat(circle.statusCode()).isEqualTo(201);
+    UUID elderlyId = UUID.fromString(JsonPath.read(circle.body(), "$.data.elderlyId"));
+    elderlyIds.add(elderlyId);
+    String freshCoordinatorToken = JsonPath.read(circle.body(), "$.data.auth.accessToken");
+
+    HttpResponse<String> createdInvite =
+        post(
+            freshCoordinatorToken,
+            "/api/elderlies/" + elderlyId + "/invitations",
+            """
+            {"roles": ["CAREGIVER"]}
+            """);
+    assertThat(createdInvite.statusCode()).isEqualTo(201);
+    UUID invitationId = UUID.fromString(JsonPath.read(createdInvite.body(), "$.data.id"));
+    String code = JsonPath.read(createdInvite.body(), "$.data.code");
+
+    // Creator cannot redeem their own code
+    HttpResponse<String> selfRedeem =
+        post(
+            freshCoordinatorToken,
+            "/api/onboarding/accept-invitation",
+            """
+            {"code": "%s"}
+            """
+                .formatted(code));
+    assertThat(selfRedeem.statusCode()).isEqualTo(400);
+
+    // Coordinator sees the pending invitation
+    HttpResponse<String> listResponse =
+        get(freshCoordinatorToken, "/api/elderlies/" + elderlyId + "/invitations");
+    assertThat(listResponse.statusCode()).isEqualTo(200);
+    List<Map<String, Object>> pending = JsonPath.read(listResponse.body(), "$.data");
+    assertThat(pending).hasSize(1);
+    assertThat(pending.getFirst().get("id")).isEqualTo(invitationId.toString());
+
+    // Create a second invitation for a caregiver to join so we can verify 403 on GET/DELETE
+    HttpResponse<String> caregiverInvite =
+        post(
+            freshCoordinatorToken,
+            "/api/elderlies/" + elderlyId + "/invitations",
+            """
+            {"roles": ["CAREGIVER"]}
+            """);
+    String caregiverCode = JsonPath.read(caregiverInvite.body(), "$.data.code");
+    User caregiver = createIncompleteUser();
+    HttpResponse<String> caregiverAccepted =
+        post(
+            jwtService.generateToken(new UserPrincipal(caregiver)),
+            "/api/onboarding/accept-invitation",
+            """
+            {"code": "%s"}
+            """
+                .formatted(caregiverCode));
+    assertThat(caregiverAccepted.statusCode()).isEqualTo(200);
+    String caregiverToken = JsonPath.read(caregiverAccepted.body(), "$.data.auth.accessToken");
+
+    assertThat(get(caregiverToken, "/api/elderlies/" + elderlyId + "/invitations").statusCode())
+        .isEqualTo(403);
+    assertThat(
+            delete(caregiverToken, "/api/elderlies/" + elderlyId + "/invitations/" + invitationId)
+                .statusCode())
+        .isEqualTo(403);
+
+    // Coordinator cancels the pending invitation
+    HttpResponse<String> revoked =
+        delete(
+            freshCoordinatorToken, "/api/elderlies/" + elderlyId + "/invitations/" + invitationId);
+    assertThat(revoked.statusCode()).isEqualTo(200);
+
+    HttpResponse<String> listAfterRevoke =
+        get(freshCoordinatorToken, "/api/elderlies/" + elderlyId + "/invitations");
+    assertThat(JsonPath.<List<Object>>read(listAfterRevoke.body(), "$.data")).isEmpty();
+
+    // Cancelled code can no longer be redeemed
+    User anotherInvitee = createIncompleteUser();
+    HttpResponse<String> acceptRevoked =
+        post(
+            jwtService.generateToken(new UserPrincipal(anotherInvitee)),
+            "/api/onboarding/accept-invitation",
+            """
+            {"code": "%s"}
+            """
+                .formatted(code));
+    assertThat(acceptRevoked.statusCode()).isEqualTo(400);
+  }
+
+  @Test
+  void coordinatorCanUpdateElderlyMedicalCardAndJoinExistingCircleSyncsSnapshot() throws Exception {
+    // Circle 1 created first (older updated_at)
+    User coordinatorA = createIncompleteUser();
+    HttpResponse<String> circleA =
+        post(
+            jwtService.generateToken(new UserPrincipal(coordinatorA)),
+            "/api/onboarding/create-circle",
+            """
+            {
+              "firstName": "Antonio",
+              "lastName": "Gómez",
+              "birthDate": "1938-03-10",
+              "bloodType": "O+",
+              "allergies": "Polen",
+              "alsoCaregiver": false
+            }
+            """);
+    assertThat(circleA.statusCode()).isEqualTo(201);
+    UUID elderlyA = UUID.fromString(JsonPath.read(circleA.body(), "$.data.elderlyId"));
+    elderlyIds.add(elderlyA);
+    String tokenA = JsonPath.read(circleA.body(), "$.data.auth.accessToken");
+
+    HttpResponse<String> inviteToA =
+        post(
+            tokenA,
+            "/api/elderlies/" + elderlyA + "/invitations",
+            """
+            {"roles": ["CAREGIVER"]}
+            """);
+    String codeToA = JsonPath.read(inviteToA.body(), "$.data.code");
+
+    // User B already has Circle B and has already synced (so B has lastPulledAt >
+    // elderlyA.updated_at)
+    User userB = createIncompleteUser();
+    HttpResponse<String> circleB =
+        post(
+            jwtService.generateToken(new UserPrincipal(userB)),
+            "/api/onboarding/create-circle",
+            """
+            {
+              "firstName": "Luisa",
+              "lastName": "Pardo",
+              "alsoCaregiver": true
+            }
+            """);
+    assertThat(circleB.statusCode()).isEqualTo(201);
+    UUID elderlyB = UUID.fromString(JsonPath.read(circleB.body(), "$.data.elderlyId"));
+    elderlyIds.add(elderlyB);
+    String tokenB = JsonPath.read(circleB.body(), "$.data.auth.accessToken");
+
+    HttpResponse<String> firstPullB = post(tokenB, "/api/sync/pull", "{\"lastPulledAt\": null}");
+    long cursorB = ((Number) JsonPath.read(firstPullB.body(), "$.data.timestamp")).longValue();
+
+    // User B joins older Circle A in-app
+    HttpResponse<String> joinedA =
+        post(
+            tokenB,
+            "/api/onboarding/accept-invitation",
+            """
+            {"code": "%s"}
+            """
+                .formatted(codeToA));
+    assertThat(joinedA.statusCode()).isEqualTo(200);
+    String refreshedTokenB = JsonPath.read(joinedA.body(), "$.data.auth.accessToken");
+
+    // Incremental pull for B must include elderlyA even though elderlyA was created before cursorB
+    HttpResponse<String> incrementalPullB =
+        post(refreshedTokenB, "/api/sync/pull", "{\"lastPulledAt\": " + cursorB + "}");
+    assertThat(incrementalPullB.statusCode()).isEqualTo(200);
+    List<Map<String, Object>> createdElderliesB =
+        JsonPath.read(incrementalPullB.body(), "$.data.changes.elderlies.created");
+    assertThat(streamIds(createdElderliesB)).contains(elderlyA.toString());
+
+    // Caregiver B cannot edit elderlyA medical card (403)
+    HttpResponse<String> forbiddenUpdate =
+        put(
+            refreshedTokenB,
+            "/api/elderlies/" + elderlyA,
+            """
+            {
+              "firstName": "Antonio",
+              "lastName": "Gómez",
+              "birthDate": "1938-03-10",
+              "bloodType": "AB-",
+              "allergies": "Ibuprofeno"
+            }
+            """);
+    assertThat(forbiddenUpdate.statusCode()).isEqualTo(403);
+
+    // Coordinator A updates elderlyA medical card
+    long cursorBeforeUpdate =
+        ((Number) JsonPath.read(incrementalPullB.body(), "$.data.timestamp")).longValue();
+    HttpResponse<String> updated =
+        put(
+            tokenA,
+            "/api/elderlies/" + elderlyA,
+            """
+            {
+              "firstName": "Antonio José",
+              "lastName": "Gómez",
+              "birthDate": "1938-03-10",
+              "bloodType": "AB-",
+              "allergies": "Ibuprofeno, Penicilina"
+            }
+            """);
+    assertThat(updated.statusCode()).isEqualTo(200);
+    assertThat(JsonPath.<String>read(updated.body(), "$.data.firstName")).isEqualTo("Antonio José");
+    assertThat(JsonPath.<String>read(updated.body(), "$.data.bloodType")).isEqualTo("AB-");
+    assertThat(JsonPath.<String>read(updated.body(), "$.data.allergies"))
+        .isEqualTo("Ibuprofeno, Penicilina");
+
+    // Incremental pull delivers updated elderly fields to Caregiver B
+    HttpResponse<String> pullAfterUpdate =
+        post(refreshedTokenB, "/api/sync/pull", "{\"lastPulledAt\": " + cursorBeforeUpdate + "}");
+    List<Map<String, Object>> updatedElderlies =
+        JsonPath.read(pullAfterUpdate.body(), "$.data.changes.elderlies.updated");
+    assertThat(updatedElderlies)
+        .anySatisfy(
+            row -> {
+              assertThat(row.get("id")).isEqualTo(elderlyA.toString());
+              assertThat(row.get("first_name")).isEqualTo("Antonio José");
+              assertThat(row.get("blood_type")).isEqualTo("AB-");
+              assertThat(row.get("allergies")).isEqualTo("Ibuprofeno, Penicilina");
+            });
+  }
+
   private User createIncompleteUser() {
     User user =
         userRepository.save(
@@ -284,6 +513,35 @@ class OnboardingApiIntegrationTest {
             row ->
                 elderlyId.toString().equals(String.valueOf(row.get("elderly_id")))
                     && userId.toString().equals(String.valueOf(row.get("user_id"))));
+  }
+
+  private HttpResponse<String> get(String token, String path) throws Exception {
+    HttpRequest.Builder builder =
+        HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).GET();
+    if (token != null) {
+      builder.header("Authorization", "Bearer " + token);
+    }
+    return HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+  }
+
+  private HttpResponse<String> delete(String token, String path) throws Exception {
+    HttpRequest.Builder builder =
+        HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).DELETE();
+    if (token != null) {
+      builder.header("Authorization", "Bearer " + token);
+    }
+    return HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+  }
+
+  private HttpResponse<String> put(String token, String path, String json) throws Exception {
+    HttpRequest.Builder builder =
+        HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+            .header("Content-Type", "application/json")
+            .PUT(HttpRequest.BodyPublishers.ofString(json));
+    if (token != null) {
+      builder.header("Authorization", "Bearer " + token);
+    }
+    return HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString());
   }
 
   private HttpResponse<String> post(String token, String path, String json) throws Exception {

@@ -121,6 +121,10 @@ public class CareMembershipService {
       return;
     }
 
+    if (findExistingByJdbc(elderlyId, coordinatorId) != null) {
+      return;
+    }
+
     upsertMembership(
         elderlyId, coordinatorId, MembershipStatus.ACTIVE, Set.of(Role.FAMILY_COORDINATOR));
   }
