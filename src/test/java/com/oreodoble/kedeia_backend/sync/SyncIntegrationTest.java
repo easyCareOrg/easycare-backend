@@ -385,7 +385,29 @@ class SyncIntegrationTest {
         """
             .formatted(UUID.randomUUID(), otherElderly, userIds.getFirst());
     assertThat(push("care_memberships", "created", forgedMembership, pullTimestamp()).statusCode())
-        .isEqualTo(403);
+        .isEqualTo(404);
+
+    User caregiver = user();
+    caregiver.setRole(Role.CAREGIVER);
+    users.save(caregiver);
+    careMembershipService.upsertMembership(
+        elderly, caregiver.getId(), MembershipStatus.ACTIVE, Set.of(Role.CAREGIVER));
+    String caregiverToken = jwt.generateToken(new UserPrincipal(caregiver));
+    String savedToken = token;
+    try {
+      token = caregiverToken;
+      String unauthorizedUpgrade =
+          """
+          {"id":"%s","elderly_id":"%s","user_id":"%s","roles":"[\\"CAREGIVER\\",\\"FAMILY_COORDINATOR\\"]","status":"ACTIVE"}
+          """
+              .formatted(UUID.randomUUID(), elderly, caregiver.getId());
+      assertThat(
+              push("care_memberships", "created", unauthorizedUpgrade, pullTimestamp())
+                  .statusCode())
+          .isEqualTo(404);
+    } finally {
+      token = savedToken;
+    }
   }
 
   @Test
@@ -453,6 +475,90 @@ class SyncIntegrationTest {
         """
             .formatted(UUID.randomUUID(), elderly, dualUser.getId());
     assertThat(push("log_entries", "created", log, pullTimestamp()).statusCode()).isEqualTo(200);
+  }
+
+  @Test
+  void coordinatorCanManageCareMembershipsBySyncAndCannotOrphanElderly() throws Exception {
+    UUID ownerId = userIds.getFirst();
+    var initialPull = post("/api/sync/pull", "{}");
+    List<Map<String, Object>> memberships =
+        JsonPath.read(initialPull.body(), "$.data.changes.care_memberships.created");
+    Map<String, Object> ownerMembership =
+        memberships.stream()
+            .filter(
+                m ->
+                    elderly.toString().equals(m.get("elderly_id"))
+                        && ownerId.toString().equals(m.get("user_id")))
+            .findFirst()
+            .orElseThrow();
+    String ownerMembershipId = ownerMembership.get("id").toString();
+
+    // 1. Sole coordinator cannot strip their own FAMILY_COORDINATOR role, revoke, or delete
+    String orphanRoles =
+        """
+        {"id":"%s","elderly_id":"%s","user_id":"%s","roles":"[\\"CAREGIVER\\"]","status":"ACTIVE"}
+        """
+            .formatted(ownerMembershipId, elderly, ownerId);
+    assertThat(push("care_memberships", "updated", orphanRoles, pullTimestamp()).statusCode())
+        .isEqualTo(400);
+
+    String orphanRevoke =
+        """
+        {"id":"%s","elderly_id":"%s","user_id":"%s","roles":"[\\"FAMILY_COORDINATOR\\"]","status":"REVOKED"}
+        """
+            .formatted(ownerMembershipId, elderly, ownerId);
+    assertThat(push("care_memberships", "updated", orphanRevoke, pullTimestamp()).statusCode())
+        .isEqualTo(400);
+
+    String orphanDelete =
+        "{\"lastPulledAt\":"
+            + pullTimestamp()
+            + ",\"changes\":{\"care_memberships\":{\"deleted\":[\""
+            + ownerMembershipId
+            + "\"]}}}";
+    assertThat(post("/api/sync/push", orphanDelete).statusCode()).isEqualTo(400);
+
+    // 2. Coordinator enables dual role (Coordinator + Caregiver) on themselves
+    String selfDualRole =
+        """
+        {"id":"%s","elderly_id":"%s","user_id":"%s","roles":"[\\"CAREGIVER\\",\\"FAMILY_COORDINATOR\\"]","status":"ACTIVE"}
+        """
+            .formatted(ownerMembershipId, elderly, ownerId);
+    assertThat(push("care_memberships", "updated", selfDualRole, pullTimestamp()).statusCode())
+        .isEqualTo(200);
+
+    // 3. Coordinator adds a caregiver via sync push, caregiver pulls, then coordinator revokes via
+    // push
+    User caregiver = user();
+    caregiver.setRole(Role.CAREGIVER);
+    users.save(caregiver);
+    UUID caregiverMembershipId = UUID.randomUUID();
+    String addCaregiver =
+        """
+        {"id":"%s","elderly_id":"%s","user_id":"%s","roles":"[\\"CAREGIVER\\"]","status":"ACTIVE"}
+        """
+            .formatted(caregiverMembershipId, elderly, caregiver.getId());
+    assertThat(push("care_memberships", "created", addCaregiver, pullTimestamp()).statusCode())
+        .isEqualTo(200);
+
+    String coordinatorToken = token;
+    token = jwt.generateToken(new UserPrincipal(caregiver));
+    long caregiverCursor = pullTimestamp();
+
+    token = coordinatorToken;
+    String revokeCaregiver =
+        """
+        {"id":"%s","elderly_id":"%s","user_id":"%s","roles":"[\\"CAREGIVER\\"]","status":"REVOKED"}
+        """
+            .formatted(caregiverMembershipId, elderly, caregiver.getId());
+    assertThat(push("care_memberships", "updated", revokeCaregiver, pullTimestamp()).statusCode())
+        .isEqualTo(200);
+
+    token = jwt.generateToken(new UserPrincipal(caregiver));
+    var revokedPull = post("/api/sync/pull", "{\"lastPulledAt\":" + caregiverCursor + "}");
+    assertThat(JsonPath.<List<String>>read(revokedPull.body(), "$.data.changes.elderlies.deleted"))
+        .contains(elderly.toString());
+    token = coordinatorToken;
   }
 
   private User user() {

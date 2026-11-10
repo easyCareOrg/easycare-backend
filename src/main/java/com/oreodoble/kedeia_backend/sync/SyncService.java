@@ -1,5 +1,6 @@
 package com.oreodoble.kedeia_backend.sync;
 
+import com.oreodoble.kedeia_backend.model.CareMembership;
 import com.oreodoble.kedeia_backend.model.CaregiverAssignment;
 import com.oreodoble.kedeia_backend.model.DailyTask;
 import com.oreodoble.kedeia_backend.model.Elderly;
@@ -19,6 +20,7 @@ import com.oreodoble.kedeia_backend.model.enums.IncidentSeverity;
 import com.oreodoble.kedeia_backend.model.enums.IncidentType;
 import com.oreodoble.kedeia_backend.model.enums.MedicationFormat;
 import com.oreodoble.kedeia_backend.model.enums.MedicationLogStatus;
+import com.oreodoble.kedeia_backend.model.enums.MembershipStatus;
 import com.oreodoble.kedeia_backend.model.enums.Role;
 import com.oreodoble.kedeia_backend.model.enums.RoutineRecurrence;
 import com.oreodoble.kedeia_backend.model.enums.TaskStatus;
@@ -717,6 +719,23 @@ public class SyncService {
       return;
     }
 
+    if ("care_memberships".equals(table)) {
+      entityManager.flush();
+      var rows =
+          jdbc.queryForList(
+              "SELECT elderly_id, user_id FROM care_memberships WHERE id = :id AND deleted_at IS NULL",
+              Map.of("id", id));
+      jdbc.update(
+          "UPDATE care_memberships SET status = 'REVOKED', deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = :id AND deleted_at IS NULL",
+          Map.of("id", id));
+      if (!rows.isEmpty()) {
+        UUID elderlyId = SyncTimestamps.parseUuid(rows.getFirst().get("elderly_id"));
+        UUID userId = SyncTimestamps.parseUuid(rows.getFirst().get("user_id"));
+        syncLegacyTablesFromMembership(elderlyId, userId, Set.of(), MembershipStatus.REVOKED);
+      }
+      return;
+    }
+
     entityManager
         .createNativeQuery(
             "UPDATE "
@@ -736,6 +755,7 @@ public class SyncService {
       case "users" -> upsertUser(id, record);
       case "elderlies" -> upsertElderly(id, record);
       case "caregiver_assignments" -> upsertAssignment(id, record);
+      case "care_memberships" -> upsertCareMembership(id, record);
       case "medications" -> upsertMedication(id, record);
       case "prescriptions" -> upsertPrescription(id, record);
       case "routines" -> upsertRoutine(id, record);
@@ -813,6 +833,131 @@ public class SyncService {
     assignment.setDeletedAt(null);
     if (existing == null) {
       entityManager.persist(assignment);
+    }
+  }
+
+  private void upsertCareMembership(UUID id, Map<String, Object> record) {
+    entityManager.flush();
+    UUID elderlyId = SyncTimestamps.parseUuid(record.get("elderly_id"));
+    UUID userId = SyncTimestamps.parseUuid(record.get("user_id"));
+    MembershipStatus status =
+        MembershipStatus.valueOf(asString(record.get("status")).trim().toUpperCase());
+    Set<Role> parsedRoles = CareMembership.parseRoles(asString(record.get("roles")));
+    String serializedRoles = CareMembership.serializeRoles(parsedRoles);
+
+    var params =
+        new MapSqlParameterSource()
+            .addValue("id", id)
+            .addValue("elderlyId", elderlyId)
+            .addValue("userId", userId)
+            .addValue("roles", serializedRoles)
+            .addValue("status", status.name());
+
+    int updatedById =
+        jdbc.update(
+            """
+            UPDATE care_memberships
+            SET elderly_id = :elderlyId,
+                user_id = :userId,
+                roles = :roles,
+                status = :status,
+                deleted_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = :id
+            """,
+            params);
+
+    if (updatedById == 0) {
+      jdbc.update(
+          """
+          INSERT INTO care_memberships (id, elderly_id, user_id, roles, status, created_at, updated_at, deleted_at)
+          VALUES (:id, :elderlyId, :userId, :roles, :status, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, NULL)
+          ON CONFLICT (elderly_id, user_id) DO UPDATE
+            SET roles = EXCLUDED.roles,
+                status = EXCLUDED.status,
+                deleted_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+          """,
+          params);
+    }
+
+    syncLegacyTablesFromMembership(elderlyId, userId, parsedRoles, status);
+  }
+
+  private void syncLegacyTablesFromMembership(
+      UUID elderlyId, UUID userId, Set<Role> parsedRoles, MembershipStatus status) {
+    if (elderlyId == null || userId == null) {
+      return;
+    }
+
+    boolean activeCaregiver =
+        status == MembershipStatus.ACTIVE && parsedRoles.contains(Role.CAREGIVER);
+    var assignmentParams =
+        new MapSqlParameterSource().addValue("elderlyId", elderlyId).addValue("userId", userId);
+
+    if (activeCaregiver) {
+      int updatedAssignments =
+          jdbc.update(
+              """
+              UPDATE caregiver_assignments
+              SET status = 'ACTIVE',
+                  deleted_at = NULL,
+                  updated_at = CURRENT_TIMESTAMP
+              WHERE elderly_id = :elderlyId AND caregiver_id = :userId
+              """,
+              assignmentParams);
+      if (updatedAssignments == 0) {
+        jdbc.update(
+            """
+            INSERT INTO caregiver_assignments (id, elderly_id, caregiver_id, status, created_at, updated_at, deleted_at)
+            VALUES (:id, :elderlyId, :userId, 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, NULL)
+            """,
+            assignmentParams.addValue("id", UUID.randomUUID()));
+      }
+    } else {
+      jdbc.update(
+          """
+          UPDATE caregiver_assignments
+          SET status = 'INACTIVE',
+              updated_at = CURRENT_TIMESTAMP
+          WHERE elderly_id = :elderlyId
+            AND caregiver_id = :userId
+            AND deleted_at IS NULL
+            AND status <> 'INACTIVE'
+          """,
+          assignmentParams);
+    }
+
+    boolean activeCoordinator =
+        status == MembershipStatus.ACTIVE && parsedRoles.contains(Role.FAMILY_COORDINATOR);
+    if (!activeCoordinator) {
+      List<UUID> remainingCoordinators =
+          jdbc.query(
+              """
+              SELECT user_id FROM care_memberships
+              WHERE elderly_id = :elderlyId
+                AND status = 'ACTIVE'
+                AND deleted_at IS NULL
+                AND roles LIKE '%FAMILY_COORDINATOR%'
+              ORDER BY created_at ASC
+              LIMIT 1
+              """,
+              new MapSqlParameterSource("elderlyId", elderlyId),
+              (rs, rowNum) -> SyncTimestamps.parseUuid(rs.getObject("user_id")));
+      if (!remainingCoordinators.isEmpty()) {
+        jdbc.update(
+            """
+            UPDATE elderlies
+            SET family_coordinator_id = :nextCoordinator,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = :elderlyId
+              AND family_coordinator_id = :formerCoordinator
+            """,
+            new MapSqlParameterSource()
+                .addValue("elderlyId", elderlyId)
+                .addValue("formerCoordinator", userId)
+                .addValue("nextCoordinator", remainingCoordinators.getFirst()));
+      }
     }
   }
 
