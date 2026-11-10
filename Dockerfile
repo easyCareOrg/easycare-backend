@@ -13,7 +13,7 @@ RUN ./mvnw clean package -DskipTests -Dspotless.check.skip=true
 FROM eclipse-temurin:21-jre-jammy
 WORKDIR /app
 
-COPY --from=build /app/target/kedeia-backend-0.0.1-SNAPSHOT.jar app.jar
+COPY --from=build /app/target/easycare-backend-0.0.1-SNAPSHOT.jar app.jar
 
 ENV JAVA_OPTS="-Xmx384m -XX:+UseContainerSupport"
 EXPOSE 8090

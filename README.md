@@ -1,4 +1,4 @@
-# 🚀 Kedeia-Backend (Orquestador de Cuidados)
+# 🚀 easyCare-Backend (Orquestador de Cuidados)
 
 Este es el backend de nuestra plataforma de coordinación de cuidados a domicilio. Está construido con una arquitectura REST para conectar un panel web (Next.js) y una App Móvil Offline-First (React Native).
 
@@ -16,7 +16,7 @@ Tus compañeros deben instalar estas herramientas antes de empezar:
 No necesitas instalar Maven, el proyecto incluye un "Wrapper" (`mvnw`) que lo descarga automáticamente. Sigue estos pasos:
 
 1. **Clona el repositorio** y entra en la carpeta:
-   `git clone https://github.com/JBDev23/kedeia-backend`
+   `git clone https://github.com/JBDev23/easycare-backend`
 2. **Levanta la base de datos** (PostgreSQL en el puerto 5440):
    `docker compose up -d`
 3. **Arranca el servidor de Spring Boot**:
