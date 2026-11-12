@@ -36,6 +36,9 @@ public class User extends BaseEntity {
   @Column(nullable = false, unique = true)
   private String email;
 
+  /** Teléfono de contacto (ficha de emergencia). Opcional. */
+  private String phone;
+
   /** Null for Google-only accounts that never set a password. */
   @Column(name = "password_hash")
   private String passwordHash;

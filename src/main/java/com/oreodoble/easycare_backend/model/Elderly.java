@@ -46,5 +46,19 @@ public class Elderly extends BaseEntity {
   @Column(name = "blood_type")
   private String bloodType;
 
+  /** Lista separada por comas, p. ej. "Penicilina, Ibuprofeno". */
   private String allergies;
+
+  /** Número SIP (tarjeta sanitaria), solo dígitos. */
+  @Column(name = "sip_number")
+  private String sipNumber;
+
+  /** Lista separada por comas, p. ej. "Hipertensión arterial, Diabetes tipo 2". */
+  private String pathologies;
+
+  @Column(name = "doctor_name")
+  private String doctorName;
+
+  @Column(name = "doctor_phone")
+  private String doctorPhone;
 }

@@ -75,6 +75,10 @@ public class OnboardingService {
                 .birthDate(request.birthDate())
                 .bloodType(bloodType)
                 .allergies(blankToNull(request.allergies()))
+                .sipNumber(blankToNull(request.sipNumber()))
+                .pathologies(blankToNull(request.pathologies()))
+                .doctorName(blankToNull(request.doctorName()))
+                .doctorPhone(blankToNull(request.doctorPhone()))
                 .build());
 
     Set<Role> roles = EnumSet.of(Role.FAMILY_COORDINATOR);

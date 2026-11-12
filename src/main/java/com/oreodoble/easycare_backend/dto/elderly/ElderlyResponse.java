@@ -9,4 +9,8 @@ public record ElderlyResponse(
     String lastName,
     LocalDate birthDate,
     String bloodType,
-    String allergies) {}
+    String allergies,
+    String sipNumber,
+    String pathologies,
+    String doctorName,
+    String doctorPhone) {}
