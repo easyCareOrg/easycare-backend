@@ -705,8 +705,7 @@ public class SyncService {
         record.put("recurrence", row.get("recurrence"));
         record.put("scheduled_time", SyncTimestamps.toIsoTime(row.get("scheduled_time")));
         record.put(
-            "is_critical",
-            row.get("is_critical") == null ? Boolean.FALSE : row.get("is_critical"));
+            "is_critical", row.get("is_critical") == null ? Boolean.FALSE : row.get("is_critical"));
         record.put("specific_dates", row.get("specific_dates"));
         record.put("week_days", row.get("week_days"));
         record.put("month_day", row.get("month_day"));

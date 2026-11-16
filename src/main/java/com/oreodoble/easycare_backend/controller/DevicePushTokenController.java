@@ -31,8 +31,7 @@ public class DevicePushTokenController {
 
   @DeleteMapping
   public ApiResponse<Void> unregister(
-      @AuthenticationPrincipal UserPrincipal principal,
-      @RequestParam("token") String token) {
+      @AuthenticationPrincipal UserPrincipal principal, @RequestParam("token") String token) {
     service.unregister(principal.getId(), token);
     return ApiResponse.ok(null);
   }

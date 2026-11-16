@@ -200,8 +200,7 @@ public class CareAlertService {
             .connectivityUncertain(false)
             .sourceTable("medication_logs")
             .sourceId(log.getId())
-            .dedupeKey(
-                "dose-exception:" + log.getPrescription().getId() + ":" + scheduledMs)
+            .dedupeKey("dose-exception:" + log.getPrescription().getId() + ":" + scheduledMs)
             .build());
   }
 

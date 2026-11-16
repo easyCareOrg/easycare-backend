@@ -18,7 +18,11 @@ public final class DoseScheduleCalculator {
   private DoseScheduleCalculator() {}
 
   public static List<LocalDateTime> scheduledTimesOn(
-      LocalTime intakeTime, int frequencyHours, LocalDate startDate, LocalDate endDate, LocalDate date) {
+      LocalTime intakeTime,
+      int frequencyHours,
+      LocalDate startDate,
+      LocalDate endDate,
+      LocalDate date) {
     if (intakeTime == null || frequencyHours <= 0 || startDate == null || date == null) {
       return List.of();
     }

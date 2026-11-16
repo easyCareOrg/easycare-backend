@@ -100,11 +100,7 @@ public class CareAlertOverdueJob {
                   ? prescription.getMedication().getName()
                   : "Medicamento";
           careAlertService.createDoseOverdue(
-              prescription.getElderly(),
-              prescription.getId(),
-              medName,
-              scheduledUtc,
-              epochMs);
+              prescription.getElderly(), prescription.getId(), medName, scheduledUtc, epochMs);
         }
       }
     }

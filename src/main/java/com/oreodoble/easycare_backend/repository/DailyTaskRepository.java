@@ -35,7 +35,5 @@ public interface DailyTaskRepository extends JpaRepository<DailyTask, UUID> {
         AND t.deletedAt IS NULL
       """)
   List<DailyTask> findCriticalPendingBetween(
-      @Param("status") TaskStatus status,
-      @Param("from") LocalDate from,
-      @Param("to") LocalDate to);
+      @Param("status") TaskStatus status, @Param("from") LocalDate from, @Param("to") LocalDate to);
 }
