@@ -76,41 +76,6 @@ public class DatabaseSeeder implements CommandLineRunner {
   // Tipos auxiliares de catálogo
   // ---------------------------------------------------------------------------
 
-  /** Datos de la ficha de emergencia de un mayor de la semilla (cualquier campo puede ser null). */
-  public record EmergencyCardSeed(
-      String firstName,
-      String lastName,
-      String sipNumber,
-      String pathologies,
-      String doctorName,
-      String doctorPhone) {}
-
-  /**
-   * Teléfonos de los usuarios de la semilla indexados por email. Lo reutiliza {@code SyncBackfill}
-   * para que una BD ya existente quede con los mismos datos que una BD nueva.
-   */
-  public static Map<String, String> seededUserPhones() {
-    Map<String, String> phones = new LinkedHashMap<>();
-    for (UserSeed seed : COORDINATORS) phones.put(seed.email(), seed.phone());
-    for (UserSeed seed : CAREGIVERS) phones.put(seed.email(), seed.phone());
-    return phones;
-  }
-
-  /** Fichas de emergencia de los mayores de la semilla, en el orden del catálogo. */
-  public static List<EmergencyCardSeed> seededEmergencyCards() {
-    return ELDERLY.stream()
-        .map(
-            seed ->
-                new EmergencyCardSeed(
-                    seed.firstName(),
-                    seed.lastName(),
-                    seed.sipNumber(),
-                    seed.pathologies(),
-                    seed.doctorName(),
-                    seed.doctorPhone()))
-        .toList();
-  }
-
   private record UserSeed(String firstName, String lastName, String email, String phone) {}
 
   private record ElderlySeed(
