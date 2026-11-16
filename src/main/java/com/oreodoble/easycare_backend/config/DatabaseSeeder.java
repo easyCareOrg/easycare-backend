@@ -1365,8 +1365,7 @@ public class DatabaseSeeder implements CommandLineRunner {
           HandoverAudio.builder()
               .elderly(elderly)
               .caregiver(pick(caregivers))
-              .audioUrl(
-                  "https://storage.easycare.com/handovers/" + elderly.getId() + "/" + day + ".m4a")
+              .audioUrl("pending://seed-handover/" + elderly.getId() + "/" + day)
               .urlType(AudioUrlType.REMOTE)
               .processingStatus(AudioProcessingStatus.COMPLETED)
               .transcriptionText(seed.transcription())
