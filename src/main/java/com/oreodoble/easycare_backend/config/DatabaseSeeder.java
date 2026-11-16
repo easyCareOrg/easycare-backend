@@ -76,7 +76,7 @@ public class DatabaseSeeder implements CommandLineRunner {
   // Tipos auxiliares de catálogo
   // ---------------------------------------------------------------------------
 
-  private record UserSeed(String firstName, String lastName, String email) {}
+  private record UserSeed(String firstName, String lastName, String email, String phone) {}
 
   private record ElderlySeed(
       String firstName,
@@ -84,6 +84,10 @@ public class DatabaseSeeder implements CommandLineRunner {
       LocalDate birthDate,
       String bloodType,
       String allergies,
+      String sipNumber,
+      String pathologies,
+      String doctorName,
+      String doctorPhone,
       int coordinator,
       int[] caregivers,
       int inactiveCaregiver,
@@ -122,29 +126,29 @@ public class DatabaseSeeder implements CommandLineRunner {
 
   private static final List<UserSeed> COORDINATORS =
       List.of(
-          new UserSeed("Ana", "García", "ana.coord@easycare.com"),
-          new UserSeed("Javier", "López", "javier.lopez@easycare.com"),
-          new UserSeed("Lucía", "Sánchez", "lucia.sanchez@easycare.com"),
-          new UserSeed("Miguel", "Romero", "miguel.romero@easycare.com"),
-          new UserSeed("Elena", "Navarro", "elena.navarro@easycare.com"),
-          new UserSeed("Pablo", "Torres", "pablo.torres@easycare.com"),
-          new UserSeed("Marta", "Ruiz", "marta.ruiz@easycare.com"),
-          new UserSeed("Sergio", "Molina", "sergio.molina@easycare.com"));
+          new UserSeed("Ana", "García", "ana.coord@easycare.com", "612 345 781"),
+          new UserSeed("Javier", "López", "javier.lopez@easycare.com", "634 120 958"),
+          new UserSeed("Lucía", "Sánchez", "lucia.sanchez@easycare.com", "655 873 204"),
+          new UserSeed("Miguel", "Romero", "miguel.romero@easycare.com", "678 214 390"),
+          new UserSeed("Elena", "Navarro", "elena.navarro@easycare.com", "691 502 667"),
+          new UserSeed("Pablo", "Torres", "pablo.torres@easycare.com", "622 948 135"),
+          new UserSeed("Marta", "Ruiz", "marta.ruiz@easycare.com", "646 371 820"),
+          new UserSeed("Sergio", "Molina", "sergio.molina@easycare.com", "609 785 412"));
 
   private static final List<UserSeed> CAREGIVERS =
       List.of(
-          new UserSeed("Carlos", "Martínez", "carlos.care@easycare.com"),
-          new UserSeed("Laura", "Gómez", "laura.gomez@easycare.com"),
-          new UserSeed("David", "Hernández", "david.hernandez@easycare.com"),
-          new UserSeed("Sofía", "Díaz", "sofia.diaz@easycare.com"),
-          new UserSeed("Andrés", "Moreno", "andres.moreno@easycare.com"),
-          new UserSeed("Paula", "Jiménez", "paula.jimenez@easycare.com"),
-          new UserSeed("Raúl", "Álvarez", "raul.alvarez@easycare.com"),
-          new UserSeed("Cristina", "Muñoz", "cristina.munoz@easycare.com"),
-          new UserSeed("Iván", "Castro", "ivan.castro@easycare.com"),
-          new UserSeed("Nerea", "Ortega", "nerea.ortega@easycare.com"),
-          new UserSeed("Fátima", "El Amrani", "fatima.elamrani@easycare.com"),
-          new UserSeed("Rosa", "Vargas", "rosa.vargas@easycare.com"));
+          new UserSeed("Carlos", "Martínez", "carlos.care@easycare.com", "617 403 296"),
+          new UserSeed("Laura", "Gómez", "laura.gomez@easycare.com", "628 559 074"),
+          new UserSeed("David", "Hernández", "david.hernandez@easycare.com", "639 182 745"),
+          new UserSeed("Sofía", "Díaz", "sofia.diaz@easycare.com", "650 674 318"),
+          new UserSeed("Andrés", "Moreno", "andres.moreno@easycare.com", "661 230 859"),
+          new UserSeed("Paula", "Jiménez", "paula.jimenez@easycare.com", "672 846 103"),
+          new UserSeed("Raúl", "Álvarez", "raul.alvarez@easycare.com", "683 917 562"),
+          new UserSeed("Cristina", "Muñoz", "cristina.munoz@easycare.com", "694 058 237"),
+          new UserSeed("Iván", "Castro", "ivan.castro@easycare.com", "605 769 481"),
+          new UserSeed("Nerea", "Ortega", "nerea.ortega@easycare.com", "616 320 974"),
+          new UserSeed("Fátima", "El Amrani", "fatima.elamrani@easycare.com", "627 481 650"),
+          new UserSeed("Rosa", "Vargas", "rosa.vargas@easycare.com", "638 905 126"));
 
   private static final List<MedicationSeed> MEDICATIONS =
       List.of(
@@ -478,6 +482,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1945, 5, 20),
               "O+",
               "Penicilina",
+              "10458327",
+              "Hipertensión arterial, Dislipemia, Cardiopatía isquémica",
+              "Dr. Vicente Ferrer Llopis",
+              "963 412 578",
               0,
               new int[] {0, 1},
               6,
@@ -489,6 +497,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1947, 11, 2),
               "A+",
               null,
+              "11873462",
+              "Hipotiroidismo, Glaucoma, Osteoporosis",
+              "Dra. Amparo Soler Martí",
+              "961 275 340",
               0,
               new int[] {0, 3},
               -1,
@@ -500,6 +512,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1938, 3, 14),
               "B+",
               "Ácido acetilsalicílico",
+              "9346215",
+              "Enfermedad de Alzheimer, Insomnio",
+              "Dr. Joaquín Benlloch Pastor",
+              "963 908 124",
               1,
               new int[] {1, 2, 11},
               4,
@@ -511,6 +527,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1941, 8, 30),
               "A-",
               "Sulfamidas",
+              "12604938",
+              "Diabetes tipo 2, Hipertensión arterial, Dislipemia",
+              "Dra. Inmaculada Roig Sanchis",
+              "962 154 687",
               2,
               new int[] {2, 4},
               -1,
@@ -522,6 +542,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1936, 12, 5),
               "O-",
               "Látex, marisco",
+              "8720519",
+              "Fibrilación auricular, Insuficiencia cardíaca",
+              "Dr. Salvador Climent Vidal",
+              "965 237 801",
               3,
               new int[] {3, 5},
               7,
@@ -533,6 +557,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1943, 2, 18),
               "AB+",
               null,
+              "10937284",
+              "Hiperplasia benigna de próstata, Neuropatía periférica",
+              "Dra. Rosario Peris Gil",
+              "961 846 293",
               4,
               new int[] {4, 6},
               -1,
@@ -544,6 +572,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1939, 7, 9),
               "A+",
               "Ibuprofeno",
+              "9152736",
+              "Enfermedad de Alzheimer, Depresión",
+              "Dr. Vicente Ferrer Llopis",
+              "963 412 578",
               5,
               new int[] {5, 7, 8},
               -1,
@@ -555,6 +587,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1944, 10, 25),
               "O+",
               null,
+              "11208574",
+              "Hipertensión arterial, Diabetes tipo 2, Insuficiencia cardíaca",
+              "Dra. Elena Mompó Ribera",
+              "964 529 316",
               6,
               new int[] {6, 9},
               2,
@@ -566,6 +602,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1933, 4, 1),
               "B-",
               "Penicilina, yodo",
+              "7814603",
+              "Artrosis de rodilla, Trombosis venosa profunda",
+              "Dr. Ricardo Tormo Esteve",
+              "966 380 452",
               7,
               new int[] {7, 10},
               -1,
@@ -577,6 +617,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1940, 9, 12),
               "A+",
               null,
+              "10573291",
+              "Fibrilación auricular, Hiperplasia benigna de próstata",
+              "Dr. Joaquín Benlloch Pastor",
+              "963 908 124",
               1,
               new int[] {8, 11},
               -1,
@@ -588,6 +632,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1935, 6, 21),
               "O+",
               "Codeína",
+              "8467120",
+              "Hipotiroidismo, Glaucoma, Ansiedad",
+              "Dra. Amparo Soler Martí",
+              "961 275 340",
               2,
               new int[] {9, 10},
               0,
@@ -599,6 +647,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1946, 1, 30),
               "A-",
               null,
+              "12391846",
+              "Diabetes tipo 2, Hipertensión arterial",
+              "Dr. Salvador Climent Vidal",
+              "965 237 801",
               3,
               new int[] {10, 11},
               -1,
@@ -610,6 +662,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1942, 5, 17),
               "B+",
               "Metamizol",
+              "9685043",
+              "Demencia mixta, Osteoporosis",
+              "Dra. Rosario Peris Gil",
+              "961 846 293",
               4,
               new int[] {11, 1},
               -1,
@@ -620,6 +676,11 @@ public class DatabaseSeeder implements CommandLineRunner {
               "Torres",
               LocalDate.of(1937, 12, 24),
               "O-",
+              null,
+              // Sin SIP, patologías ni médico: sirve para probar "No indicado".
+              null,
+              null,
+              null,
               null,
               5,
               new int[] {0, 8},
@@ -632,6 +693,10 @@ public class DatabaseSeeder implements CommandLineRunner {
               LocalDate.of(1948, 8, 8),
               "AB-",
               "Lactosa",
+              "11746059",
+              "Depresión, Hipotiroidismo, Fibromialgia",
+              "Dra. Elena Mompó Ribera",
+              "964 529 316",
               6,
               new int[] {2, 9},
               -1,
@@ -958,6 +1023,10 @@ public class DatabaseSeeder implements CommandLineRunner {
                 .birthDate(seed.birthDate())
                 .bloodType(seed.bloodType())
                 .allergies(seed.allergies())
+                .sipNumber(seed.sipNumber())
+                .pathologies(seed.pathologies())
+                .doctorName(seed.doctorName())
+                .doctorPhone(seed.doctorPhone())
                 .build());
 
     // Asignaciones de cuidadores
@@ -1066,6 +1135,7 @@ public class DatabaseSeeder implements CommandLineRunner {
             .firstName(seed.firstName())
             .lastName(seed.lastName())
             .email(seed.email())
+            .phone(seed.phone())
             .passwordHash(passwordHash)
             .role(role)
             .onboardingComplete(true)

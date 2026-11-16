@@ -190,6 +190,24 @@ public class SyncService {
               (rs, rowNum) -> SyncTimestamps.parseUuid(rs.getObject("elderly_id")));
       fullSyncElderlyIds.addAll(newlyActivated);
       fullSyncElderlyIds.retainAll(elderlyIds);
+
+      // Miembros que se han unido (o reactivado) en círculos ya sincronizados: su fila de users
+      // puede ser más antigua que el cursor (p. ej. un usuario ya onboarded que acepta una
+      // invitación como FAMILY_COORDINATOR), así que se fuerza su envío para que la ficha de
+      // emergencia disponga de su nombre y teléfono.
+      if (!elderlyIds.isEmpty()) {
+        fullSyncUserIds.addAll(
+            jdbc.query(
+                """
+                SELECT DISTINCT user_id FROM care_memberships
+                WHERE elderly_id IN (:elderlyIds)
+                  AND status = 'ACTIVE'
+                  AND deleted_at IS NULL
+                  AND updated_at > CAST(:since AS timestamp)
+                """,
+                new MapSqlParameterSource("elderlyIds", elderlyIds).addValue("since", since),
+                (rs, rowNum) -> SyncTimestamps.parseUuid(rs.getObject("user_id"))));
+      }
     }
 
     if (!elderlyIds.isEmpty()) {
@@ -317,7 +335,8 @@ public class SyncService {
         switch (table) {
           case "users" ->
               """
-              SELECT id, first_name, last_name, email, role, created_at, updated_at, deleted_at
+              SELECT id, first_name, last_name, email, phone, role, created_at, updated_at,
+                     deleted_at
               FROM users
               WHERE id IN (:userIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
@@ -325,7 +344,8 @@ public class SyncService {
           case "elderlies" ->
               """
               SELECT id, family_coordinator_id, first_name, last_name, birth_date, blood_type,
-                     allergies, created_at, updated_at, deleted_at
+                     allergies, sip_number, pathologies, doctor_name, doctor_phone, created_at,
+                     updated_at, deleted_at
               FROM elderlies
               WHERE id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
@@ -468,6 +488,7 @@ public class SyncService {
               "first_name",
               "last_name",
               "email",
+              "phone",
               "role",
               "created_at",
               "updated_at",
@@ -481,6 +502,10 @@ public class SyncService {
               "birth_date",
               "blood_type",
               "allergies",
+              "sip_number",
+              "pathologies",
+              "doctor_name",
+              "doctor_phone",
               "created_at",
               "updated_at",
               "deleted_at");
@@ -659,6 +684,7 @@ public class SyncService {
         record.put("first_name", row.get("first_name"));
         record.put("last_name", row.get("last_name"));
         record.put("email", row.get("email"));
+        record.put("phone", row.get("phone"));
         record.put("role", row.get("role"));
       }
       case "elderlies" -> {
@@ -669,6 +695,10 @@ public class SyncService {
         record.put("birth_date", SyncTimestamps.toIsoDate(row.get("birth_date")));
         record.put("blood_type", row.get("blood_type"));
         record.put("allergies", row.get("allergies"));
+        record.put("sip_number", row.get("sip_number"));
+        record.put("pathologies", row.get("pathologies"));
+        record.put("doctor_name", row.get("doctor_name"));
+        record.put("doctor_phone", row.get("doctor_phone"));
       }
       case "caregiver_assignments" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
@@ -892,6 +922,10 @@ public class SyncService {
     user.setFirstName(asString(record.get("first_name")));
     user.setLastName(asString(record.get("last_name")));
     user.setEmail(asString(record.get("email")));
+    // Solo si el registro trae la columna: un cliente antiguo no debe borrar el teléfono.
+    if (record.containsKey("phone")) {
+      user.setPhone(asString(record.get("phone")));
+    }
     if (record.get("role") != null) {
       user.setRole(Role.valueOf(record.get("role").toString()));
     }
@@ -916,6 +950,20 @@ public class SyncService {
     elderly.setBirthDate(SyncTimestamps.parseDate(record.get("birth_date")));
     elderly.setBloodType(asString(record.get("blood_type")));
     elderly.setAllergies(asString(record.get("allergies")));
+    // Columnas de la ficha de emergencia: solo si vienen en el registro, para que un cliente
+    // antiguo (sin estas columnas) no las borre.
+    if (record.containsKey("sip_number")) {
+      elderly.setSipNumber(asString(record.get("sip_number")));
+    }
+    if (record.containsKey("pathologies")) {
+      elderly.setPathologies(asString(record.get("pathologies")));
+    }
+    if (record.containsKey("doctor_name")) {
+      elderly.setDoctorName(asString(record.get("doctor_name")));
+    }
+    if (record.containsKey("doctor_phone")) {
+      elderly.setDoctorPhone(asString(record.get("doctor_phone")));
+    }
     elderly.setDeletedAt(null);
     if (existing == null) {
       entityManager.persist(elderly);

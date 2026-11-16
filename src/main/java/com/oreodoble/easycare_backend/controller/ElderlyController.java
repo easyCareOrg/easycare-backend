@@ -60,6 +60,10 @@ public class ElderlyController {
     elderly.setBirthDate(request.birthDate());
     elderly.setBloodType(normalizeBloodType(request.bloodType()));
     elderly.setAllergies(blankToNull(request.allergies()));
+    elderly.setSipNumber(blankToNull(request.sipNumber()));
+    elderly.setPathologies(blankToNull(request.pathologies()));
+    elderly.setDoctorName(blankToNull(request.doctorName()));
+    elderly.setDoctorPhone(blankToNull(request.doctorPhone()));
 
     Elderly saved = repository.save(elderly);
     return ApiResponse.ok(mapper.toResponse(saved));
