@@ -487,6 +487,199 @@ class OnboardingApiIntegrationTest {
             });
   }
 
+  @Test
+  void emergencyCardFieldsAreSavedByRestAndDeliveredBySyncPull() throws Exception {
+    User coordinator = createIncompleteUser();
+    coordinator.setPhone("612 345 678");
+    userRepository.save(coordinator);
+
+    // SIP no numérico en el alta -> 400 y no se crea nada
+    User rejected = createIncompleteUser();
+    HttpResponse<String> invalidCreate =
+        post(
+            jwtService.generateToken(new UserPrincipal(rejected)),
+            "/api/onboarding/create-circle",
+            """
+            {"firstName": "Rosa", "lastName": "Mena", "sipNumber": "12A45", "alsoCaregiver": false}
+            """);
+    assertThat(invalidCreate.statusCode()).isEqualTo(400);
+
+    HttpResponse<String> created =
+        post(
+            jwtService.generateToken(new UserPrincipal(coordinator)),
+            "/api/onboarding/create-circle",
+            """
+            {
+              "firstName": "Rosa",
+              "lastName": "Mena",
+              "allergies": "Penicilina, Ibuprofeno",
+              "sipNumber": " 12345678 ",
+              "pathologies": "  Hipertensión arterial, Diabetes tipo 2 ",
+              "doctorName": "Dra. Amparo Soler",
+              "doctorPhone": " 961 275 340 ",
+              "alsoCaregiver": false
+            }
+            """);
+    assertThat(created.statusCode()).isEqualTo(201);
+    UUID elderlyId = UUID.fromString(JsonPath.read(created.body(), "$.data.elderlyId"));
+    elderlyIds.add(elderlyId);
+    String token = JsonPath.read(created.body(), "$.data.auth.accessToken");
+
+    Map<String, Object> stored =
+        jdbc.queryForMap(
+            "SELECT sip_number, pathologies, doctor_name, doctor_phone FROM elderlies WHERE id = :id",
+            Map.of("id", elderlyId));
+    assertThat(stored)
+        .containsEntry("sip_number", "12345678")
+        .containsEntry("pathologies", "Hipertensión arterial, Diabetes tipo 2")
+        .containsEntry("doctor_name", "Dra. Amparo Soler")
+        .containsEntry("doctor_phone", "961 275 340");
+
+    HttpResponse<String> list = get(token, "/api/elderlies");
+    assertThat(list.statusCode()).isEqualTo(200);
+    assertThat(JsonPath.<List<String>>read(list.body(), "$.data[*].sipNumber"))
+        .contains("12345678");
+
+    // SIP no numérico en la edición -> 400
+    HttpResponse<String> invalidUpdate =
+        put(
+            token,
+            "/api/elderlies/" + elderlyId,
+            """
+            {"firstName": "Rosa", "lastName": "Mena", "sipNumber": "SIP-1"}
+            """);
+    assertThat(invalidUpdate.statusCode()).isEqualTo(400);
+
+    HttpResponse<String> updated =
+        put(
+            token,
+            "/api/elderlies/" + elderlyId,
+            """
+            {
+              "firstName": "Rosa",
+              "lastName": "Mena",
+              "allergies": "Penicilina",
+              "sipNumber": "87654321",
+              "pathologies": "EPOC, Artrosis de rodilla",
+              "doctorName": "Dr. Vicente Ferrer",
+              "doctorPhone": "   "
+            }
+            """);
+    assertThat(updated.statusCode()).isEqualTo(200);
+    assertThat(JsonPath.<String>read(updated.body(), "$.data.sipNumber")).isEqualTo("87654321");
+    assertThat(JsonPath.<String>read(updated.body(), "$.data.pathologies"))
+        .isEqualTo("EPOC, Artrosis de rodilla");
+    assertThat(JsonPath.<String>read(updated.body(), "$.data.doctorName"))
+        .isEqualTo("Dr. Vicente Ferrer");
+    assertThat(JsonPath.<String>read(updated.body(), "$.data.doctorPhone")).isNull();
+
+    // Blank SIP -> null
+    HttpResponse<String> clearedSip =
+        put(
+            token,
+            "/api/elderlies/" + elderlyId,
+            """
+            {
+              "firstName": "Rosa",
+              "lastName": "Mena",
+              "sipNumber": "",
+              "pathologies": "EPOC, Artrosis de rodilla",
+              "doctorName": "Dr. Vicente Ferrer",
+              "doctorPhone": "963 412 578"
+            }
+            """);
+    assertThat(clearedSip.statusCode()).isEqualTo(200);
+    assertThat(JsonPath.<String>read(clearedSip.body(), "$.data.sipNumber")).isNull();
+
+    HttpResponse<String> pull = post(token, "/api/sync/pull", "{\"lastPulledAt\": null}");
+    assertThat(pull.statusCode()).isEqualTo(200);
+    List<Map<String, Object>> elderlies =
+        JsonPath.read(pull.body(), "$.data.changes.elderlies.created");
+    assertThat(elderlies)
+        .anySatisfy(
+            row -> {
+              assertThat(row.get("id")).isEqualTo(elderlyId.toString());
+              assertThat(row).containsKey("sip_number");
+              assertThat(row.get("sip_number")).isNull();
+              assertThat(row.get("pathologies")).isEqualTo("EPOC, Artrosis de rodilla");
+              assertThat(row.get("doctor_name")).isEqualTo("Dr. Vicente Ferrer");
+              assertThat(row.get("doctor_phone")).isEqualTo("963 412 578");
+            });
+    List<Map<String, Object>> users = JsonPath.read(pull.body(), "$.data.changes.users.created");
+    assertThat(users)
+        .anySatisfy(
+            row -> {
+              assertThat(row.get("id")).isEqualTo(coordinator.getId().toString());
+              assertThat(row.get("phone")).isEqualTo("612 345 678");
+            });
+  }
+
+  @Test
+  void incrementalPullDeliversExistingUserWhoJoinsAsFamilyCoordinator() throws Exception {
+    User coordinatorA = createIncompleteUser();
+    HttpResponse<String> circleA =
+        post(
+            jwtService.generateToken(new UserPrincipal(coordinatorA)),
+            "/api/onboarding/create-circle",
+            """
+            {"firstName": "Elvira", "lastName": "Soto", "alsoCaregiver": true}
+            """);
+    assertThat(circleA.statusCode()).isEqualTo(201);
+    UUID elderlyA = UUID.fromString(JsonPath.read(circleA.body(), "$.data.elderlyId"));
+    elderlyIds.add(elderlyA);
+    String tokenA = JsonPath.read(circleA.body(), "$.data.auth.accessToken");
+
+    // User C already exists and is onboarded (own circle) before A syncs.
+    User userC = createIncompleteUser();
+    userC.setPhone("699 111 222");
+    userRepository.save(userC);
+    HttpResponse<String> circleC =
+        post(
+            jwtService.generateToken(new UserPrincipal(userC)),
+            "/api/onboarding/create-circle",
+            """
+            {"firstName": "Tomás", "lastName": "Vera", "alsoCaregiver": false}
+            """);
+    assertThat(circleC.statusCode()).isEqualTo(201);
+    elderlyIds.add(UUID.fromString(JsonPath.read(circleC.body(), "$.data.elderlyId")));
+    String tokenC = JsonPath.read(circleC.body(), "$.data.auth.accessToken");
+
+    HttpResponse<String> firstPullA = post(tokenA, "/api/sync/pull", "{\"lastPulledAt\": null}");
+    long cursorA = ((Number) JsonPath.read(firstPullA.body(), "$.data.timestamp")).longValue();
+
+    HttpResponse<String> invitation =
+        post(
+            tokenA,
+            "/api/elderlies/" + elderlyA + "/invitations",
+            """
+            {"roles": ["FAMILY_COORDINATOR"]}
+            """);
+    assertThat(invitation.statusCode()).isEqualTo(201);
+    String code = JsonPath.read(invitation.body(), "$.data.code");
+    HttpResponse<String> accepted =
+        post(
+            tokenC,
+            "/api/onboarding/accept-invitation",
+            """
+            {"code": "%s"}
+            """
+                .formatted(code));
+    assertThat(accepted.statusCode()).isEqualTo(200);
+
+    HttpResponse<String> incremental =
+        post(tokenA, "/api/sync/pull", "{\"lastPulledAt\": " + cursorA + "}");
+    assertThat(incremental.statusCode()).isEqualTo(200);
+    List<Map<String, Object>> users = new ArrayList<>();
+    users.addAll(JsonPath.read(incremental.body(), "$.data.changes.users.created"));
+    users.addAll(JsonPath.read(incremental.body(), "$.data.changes.users.updated"));
+    assertThat(users)
+        .anySatisfy(
+            row -> {
+              assertThat(row.get("id")).isEqualTo(userC.getId().toString());
+              assertThat(row.get("phone")).isEqualTo("699 111 222");
+            });
+  }
+
   private User createIncompleteUser() {
     User user =
         userRepository.save(
