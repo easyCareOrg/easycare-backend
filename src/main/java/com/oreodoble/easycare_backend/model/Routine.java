@@ -48,6 +48,11 @@ public class Routine extends BaseEntity {
   @Column(name = "scheduled_time")
   private LocalTime scheduledTime;
 
+  /** When true, missing/skipped completion raises a family care alert. Null treated as false. */
+  @Builder.Default
+  @Column(name = "is_critical", columnDefinition = "boolean default false")
+  private Boolean isCritical = false;
+
   // Recurrence data, same column names and formats as the mobile app (WatermelonDB).
   // Fields that do not apply to the recurrence are null. Nullable at DB level so
   // ddl-auto=update can add them to existing rows.

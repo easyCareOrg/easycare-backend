@@ -26,6 +26,7 @@ import com.oreodoble.easycare_backend.model.enums.RoutineRecurrence;
 import com.oreodoble.easycare_backend.model.enums.TaskStatus;
 import com.oreodoble.easycare_backend.model.enums.VitalSignType;
 import com.oreodoble.easycare_backend.security.UserPrincipal;
+import com.oreodoble.easycare_backend.service.CareAlertService;
 import com.oreodoble.easycare_backend.service.CloudinaryStorageService;
 import com.oreodoble.easycare_backend.service.HandoverAudioProcessingService;
 import com.oreodoble.easycare_backend.sync.dto.PullResponse;
@@ -69,7 +70,8 @@ public class SyncService {
           "incidents",
           "vital_signs",
           "handover_audios",
-          "log_entries");
+          "log_entries",
+          "care_alerts");
 
   /** Placeholder stored instead of device {@code file://} paths during metadata sync. */
   private static final String LOCAL_AUDIO_PLACEHOLDER = "pending://local";
@@ -77,6 +79,7 @@ public class SyncService {
   private final EntityManager entityManager;
   private final HandoverAudioProcessingService handoverAudioProcessingService;
   private final CloudinaryStorageService cloudinaryStorageService;
+  private final CareAlertService careAlertService;
   private final SyncPushGuard pushGuard;
   private final NamedParameterJdbcTemplate jdbc;
 
@@ -380,7 +383,7 @@ public class SyncService {
               """;
           case "routines" ->
               """
-              SELECT id, elderly_id, title, description, recurrence, scheduled_time,
+              SELECT id, elderly_id, title, description, recurrence, scheduled_time, is_critical,
                      specific_dates, week_days, month_day, is_end_of_month, start_date, end_date,
                      created_at, updated_at, deleted_at
               FROM routines
@@ -434,6 +437,15 @@ public class SyncService {
               SELECT id, elderly_id, caregiver_id, category, notes, raw_audio_transcript, recorded_at,
                      created_at, updated_at, deleted_at
               FROM log_entries
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "care_alerts" ->
+              """
+              SELECT id, elderly_id, type, priority, title, body, reason, caregiver_id,
+                     caregiver_display_name, event_at, received_at, connectivity_uncertain,
+                     source_table, source_id, dedupe_key, created_at, updated_at, deleted_at
+              FROM care_alerts
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
               """;
@@ -549,6 +561,7 @@ public class SyncService {
               "description",
               "recurrence",
               "scheduled_time",
+              "is_critical",
               "specific_dates",
               "week_days",
               "month_day",
@@ -636,6 +649,26 @@ public class SyncService {
               "created_at",
               "updated_at",
               "deleted_at");
+      case "care_alerts" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "type",
+              "priority",
+              "title",
+              "body",
+              "reason",
+              "caregiver_id",
+              "caregiver_display_name",
+              "event_at",
+              "received_at",
+              "connectivity_uncertain",
+              "source_table",
+              "source_id",
+              "dedupe_key",
+              "created_at",
+              "updated_at",
+              "deleted_at");
       default -> List.of();
     };
   }
@@ -701,6 +734,8 @@ public class SyncService {
         record.put("description", row.get("description"));
         record.put("recurrence", row.get("recurrence"));
         record.put("scheduled_time", SyncTimestamps.toIsoTime(row.get("scheduled_time")));
+        record.put(
+            "is_critical", row.get("is_critical") == null ? Boolean.FALSE : row.get("is_critical"));
         record.put("specific_dates", row.get("specific_dates"));
         record.put("week_days", row.get("week_days"));
         record.put("month_day", row.get("month_day"));
@@ -769,6 +804,26 @@ public class SyncService {
         record.put("notes", row.get("notes"));
         record.put("raw_audio_transcript", row.get("raw_audio_transcript"));
         record.put("recorded_at", SyncTimestamps.toEpochMillisOrNull(row.get("recorded_at")));
+      }
+      case "care_alerts" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("type", row.get("type"));
+        record.put("priority", row.get("priority"));
+        record.put("title", row.get("title"));
+        record.put("body", row.get("body"));
+        record.put("reason", row.get("reason"));
+        record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("caregiver_display_name", row.get("caregiver_display_name"));
+        record.put("event_at", SyncTimestamps.toEpochMillisOrNull(row.get("event_at")));
+        record.put("received_at", SyncTimestamps.toEpochMillisOrNull(row.get("received_at")));
+        record.put(
+            "connectivity_uncertain",
+            row.get("connectivity_uncertain") == null
+                ? Boolean.FALSE
+                : row.get("connectivity_uncertain"));
+        record.put("source_table", row.get("source_table"));
+        record.put("source_id", SyncTimestamps.uuidToString(row.get("source_id")));
+        record.put("dedupe_key", row.get("dedupe_key"));
       }
       default -> {}
     }
@@ -1123,6 +1178,11 @@ public class SyncService {
     routine.setDescription(asString(record.get("description")));
     routine.setRecurrence(RoutineRecurrence.valueOf(record.get("recurrence").toString()));
     routine.setScheduledTime(SyncTimestamps.parseTime(record.get("scheduled_time")));
+    if (record.containsKey("is_critical")) {
+      routine.setIsCritical(asBoolean(record.get("is_critical")));
+    } else if (existing == null) {
+      routine.setIsCritical(false);
+    }
     if (record.containsKey("specific_dates"))
       routine.setSpecificDates(asString(record.get("specific_dates")));
     if (record.containsKey("week_days")) routine.setWeekDays(asString(record.get("week_days")));
@@ -1177,6 +1237,8 @@ public class SyncService {
     if (existing == null) {
       entityManager.persist(task);
     }
+    entityManager.flush();
+    careAlertService.onDailyTaskUpserted(id);
   }
 
   private void upsertMedicationLog(UUID id, Map<String, Object> record) {
@@ -1201,6 +1263,8 @@ public class SyncService {
     if (existing == null) {
       entityManager.persist(log);
     }
+    entityManager.flush();
+    careAlertService.onMedicationLogUpserted(id);
   }
 
   private void upsertIncident(UUID id, Map<String, Object> record) {
@@ -1226,6 +1290,8 @@ public class SyncService {
     if (existing == null) {
       entityManager.persist(incident);
     }
+    entityManager.flush();
+    careAlertService.onIncidentUpserted(id);
   }
 
   private void upsertVitalSign(UUID id, Map<String, Object> record) {

@@ -18,6 +18,15 @@ public interface CareMembershipRepository extends JpaRepository<CareMembership, 
 
   List<CareMembership> findByElderlyIdAndStatus(UUID elderlyId, MembershipStatus status);
 
+  @Query(
+      """
+      SELECT m FROM CareMembership m
+      JOIN FETCH m.user
+      WHERE m.elderly.id = :elderlyId AND m.status = :status
+      """)
+  List<CareMembership> findByElderlyIdAndStatusWithUser(
+      @Param("elderlyId") UUID elderlyId, @Param("status") MembershipStatus status);
+
   List<CareMembership> findByUserIdAndStatus(UUID userId, MembershipStatus status);
 
   /**

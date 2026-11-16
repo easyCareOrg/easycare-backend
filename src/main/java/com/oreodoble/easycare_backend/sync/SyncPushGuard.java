@@ -39,7 +39,7 @@ public class SyncPushGuard {
           "handover_audios",
           "log_entries");
   private static final Set<String> READ_ONLY =
-      Set.of("users", "elderlies", "caregiver_assignments");
+      Set.of("users", "elderlies", "caregiver_assignments", "care_alerts");
   private static final Set<String> OWNER_ONLY =
       Set.of("care_memberships", "medications", "prescriptions", "routines");
   private final NamedParameterJdbcTemplate jdbc;
