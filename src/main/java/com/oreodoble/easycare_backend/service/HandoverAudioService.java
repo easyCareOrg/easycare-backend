@@ -79,6 +79,7 @@ public class HandoverAudioService {
         mapped.urlType(),
         mapped.processingStatus(),
         mapped.transcriptionText(),
+        mapped.summaryText(),
         mapped.extractedTags(),
         mapped.recordedAt(),
         mapped.createdAt(),
