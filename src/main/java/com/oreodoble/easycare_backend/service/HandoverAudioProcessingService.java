@@ -3,6 +3,7 @@ package com.oreodoble.easycare_backend.service;
 import com.oreodoble.easycare_backend.model.HandoverAudio;
 import com.oreodoble.easycare_backend.model.enums.AudioProcessingStatus;
 import com.oreodoble.easycare_backend.repository.HandoverAudioRepository;
+import com.oreodoble.easycare_backend.service.extraction.HandoverExtractionService;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,6 +20,7 @@ public class HandoverAudioProcessingService {
   private final GroqTranscriptionClient groqTranscriptionClient;
   private final CloudinaryStorageService cloudinaryStorageService;
   private final HandoverAudioSseService handoverAudioSseService;
+  private final HandoverExtractionService handoverExtractionService;
   private final TransactionTemplate transactionTemplate;
 
   @Async
@@ -59,8 +61,27 @@ public class HandoverAudioProcessingService {
                             new IllegalStateException(
                                 "Handover audio no encontrado: " + handoverAudioId));
             audio.setTranscriptionText(transcription);
-            audio.setProcessingStatus(AudioProcessingStatus.COMPLETED);
+            audio.setProcessingStatus(AudioProcessingStatus.EXTRACTING);
             handoverAudioRepository.save(audio);
+          });
+
+      handoverAudioSseService.publishStatusUpdate(handoverAudioId);
+
+      runExtractionWithRetry(handoverAudioId);
+
+      transactionTemplate.executeWithoutResult(
+          status -> {
+            HandoverAudio audio =
+                handoverAudioRepository
+                    .findById(handoverAudioId)
+                    .orElseThrow(
+                        () ->
+                            new IllegalStateException(
+                                "Handover audio no encontrado: " + handoverAudioId));
+            if (audio.getProcessingStatus() == AudioProcessingStatus.EXTRACTING) {
+              audio.setProcessingStatus(AudioProcessingStatus.COMPLETED);
+              handoverAudioRepository.save(audio);
+            }
           });
 
       handoverAudioSseService.publishStatusUpdate(handoverAudioId);
@@ -77,6 +98,34 @@ public class HandoverAudioProcessingService {
                       }));
       handoverAudioSseService.publishStatusUpdate(handoverAudioId);
     }
+  }
+
+  private void runExtractionWithRetry(UUID handoverAudioId) {
+    int attempts = 0;
+    Exception last = null;
+    while (attempts < 2) {
+      attempts++;
+      try {
+        transactionTemplate.executeWithoutResult(
+            status -> {
+              HandoverAudio audio =
+                  handoverAudioRepository
+                      .findById(handoverAudioId)
+                      .orElseThrow(
+                          () ->
+                              new IllegalStateException(
+                                  "Handover audio no encontrado: " + handoverAudioId));
+              handoverExtractionService.extractAndPersist(audio);
+              handoverAudioRepository.save(audio);
+            });
+        return;
+      } catch (Exception e) {
+        last = e;
+        log.warn("Extraction attempt {} failed for handover {}", attempts, handoverAudioId, e);
+      }
+    }
+    throw new IllegalStateException(
+        "Falló la extracción de handover tras reintentos: " + handoverAudioId, last);
   }
 
   private static String deriveFilename(String storedAudioUrl, String deliveryUrl) {

@@ -37,6 +37,7 @@ public class SyncPushGuard {
           "incidents",
           "vital_signs",
           "handover_audios",
+          "handover_extractions",
           "log_entries");
   private static final Set<String> READ_ONLY =
       Set.of("users", "elderlies", "caregiver_assignments", "care_alerts");

@@ -5,6 +5,7 @@ import com.oreodoble.easycare_backend.model.CaregiverAssignment;
 import com.oreodoble.easycare_backend.model.DailyTask;
 import com.oreodoble.easycare_backend.model.Elderly;
 import com.oreodoble.easycare_backend.model.HandoverAudio;
+import com.oreodoble.easycare_backend.model.HandoverExtraction;
 import com.oreodoble.easycare_backend.model.Incident;
 import com.oreodoble.easycare_backend.model.LogEntry;
 import com.oreodoble.easycare_backend.model.Medication;
@@ -70,6 +71,7 @@ public class SyncService {
           "incidents",
           "vital_signs",
           "handover_audios",
+          "handover_extractions",
           "log_entries",
           "care_alerts");
 
@@ -426,9 +428,18 @@ public class SyncService {
           case "handover_audios" ->
               """
               SELECT id, elderly_id, caregiver_id, audio_url, url_type, processing_status,
-                     transcription_text, extracted_tags, recorded_at, created_at, updated_at,
-                     deleted_at
+                     transcription_text, summary_text, extracted_tags, recorded_at, created_at,
+                     updated_at, deleted_at
               FROM handover_audios
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "handover_extractions" ->
+              """
+              SELECT id, handover_audio_id, elderly_id, type, status, payload_json,
+                     matched_entity_id, duplicate_of_id, source_excerpt, confidence,
+                     created_at, updated_at, deleted_at
+              FROM handover_extractions
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
               """;
@@ -632,8 +643,24 @@ public class SyncService {
               "url_type",
               "processing_status",
               "transcription_text",
+              "summary_text",
               "extracted_tags",
               "recorded_at",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "handover_extractions" ->
+          List.of(
+              "id",
+              "handover_audio_id",
+              "elderly_id",
+              "type",
+              "status",
+              "payload_json",
+              "matched_entity_id",
+              "duplicate_of_id",
+              "source_excerpt",
+              "confidence",
               "created_at",
               "updated_at",
               "deleted_at");
@@ -794,8 +821,20 @@ public class SyncService {
         record.put("url_type", row.get("url_type"));
         record.put("processing_status", row.get("processing_status"));
         record.put("transcription_text", row.get("transcription_text"));
+        record.put("summary_text", row.get("summary_text"));
         record.put("extracted_tags", row.get("extracted_tags"));
         record.put("recorded_at", SyncTimestamps.toEpochMillisOrNull(row.get("recorded_at")));
+      }
+      case "handover_extractions" -> {
+        record.put("handover_audio_id", SyncTimestamps.uuidToString(row.get("handover_audio_id")));
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("type", row.get("type"));
+        record.put("status", row.get("status"));
+        record.put("payload_json", row.get("payload_json"));
+        record.put("matched_entity_id", SyncTimestamps.uuidToString(row.get("matched_entity_id")));
+        record.put("duplicate_of_id", SyncTimestamps.uuidToString(row.get("duplicate_of_id")));
+        record.put("source_excerpt", row.get("source_excerpt"));
+        record.put("confidence", row.get("confidence"));
       }
       case "log_entries" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
@@ -901,6 +940,7 @@ public class SyncService {
       case "incidents" -> upsertIncident(id, record);
       case "vital_signs" -> upsertVitalSign(id, record);
       case "handover_audios" -> upsertHandoverAudio(id, record);
+      case "handover_extractions" -> upsertHandoverExtraction(id, record);
       case "log_entries" -> upsertLogEntry(id, record);
       default -> {}
     }
@@ -1357,6 +1397,10 @@ public class SyncService {
       audio.setTranscriptionText(asString(record.get("transcription_text")));
       audio.setExtractedTags(asString(record.get("extracted_tags")));
     }
+    // Summary is caregiver-editable even after server processing completes.
+    if (record.containsKey("summary_text")) {
+      audio.setSummaryText(asString(record.get("summary_text")));
+    }
     // When protectServerProgress: keep existing status, transcription, and tags.
 
     if (existing == null) {
@@ -1365,6 +1409,42 @@ public class SyncService {
 
     if (audio.getProcessingStatus() == AudioProcessingStatus.UPLOADED) {
       enqueueHandoverProcessingAfterCommit(audio.getId());
+    }
+  }
+
+  private void upsertHandoverExtraction(UUID id, Map<String, Object> record) {
+    HandoverExtraction existing = entityManager.find(HandoverExtraction.class, id);
+
+    HandoverExtraction extraction = existing != null ? existing : new HandoverExtraction();
+    if (existing == null) {
+      extraction.setId(id);
+    }
+
+    extraction.setHandoverAudio(
+        entityManager.getReference(
+            HandoverAudio.class, SyncTimestamps.parseUuid(record.get("handover_audio_id"))));
+    extraction.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    extraction.setType(
+        com.oreodoble.easycare_backend.model.enums.HandoverExtractionType.valueOf(
+            record.get("type").toString().trim().toUpperCase()));
+    extraction.setStatus(
+        com.oreodoble.easycare_backend.model.enums.HandoverExtractionStatus.valueOf(
+            record.get("status").toString().trim().toUpperCase()));
+    extraction.setPayloadJson(asString(record.get("payload_json")));
+    extraction.setMatchedEntityId(SyncTimestamps.parseUuid(record.get("matched_entity_id")));
+    extraction.setDuplicateOfId(SyncTimestamps.parseUuid(record.get("duplicate_of_id")));
+    extraction.setSourceExcerpt(asString(record.get("source_excerpt")));
+    if (record.get("confidence") != null) {
+      extraction.setConfidence(((Number) record.get("confidence")).floatValue());
+    } else {
+      extraction.setConfidence(null);
+    }
+    extraction.setDeletedAt(null);
+
+    if (existing == null) {
+      entityManager.persist(extraction);
     }
   }
 
@@ -1442,7 +1522,8 @@ public class SyncService {
       case PENDING, ERROR, UPLOADING -> 0;
       case UPLOADED -> 2;
       case PROCESSING -> 3;
-      case COMPLETED -> 4;
+      case EXTRACTING -> 4;
+      case COMPLETED -> 5;
     };
   }
 

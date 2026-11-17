@@ -44,20 +44,20 @@ public class HandoverAudio extends BaseEntity {
   private String audioUrl;
 
   @Enumerated(EnumType.STRING)
-  @Column(name = "url_type", nullable = false, columnDefinition = "varchar(32) default 'REMOTE'")
+  @Column(name = "url_type", nullable = false, length = 32)
   @Builder.Default
   private AudioUrlType urlType = AudioUrlType.REMOTE;
 
   @Enumerated(EnumType.STRING)
-  @Column(
-      name = "processing_status",
-      nullable = false,
-      columnDefinition = "varchar(32) default 'PENDING'")
+  @Column(name = "processing_status", nullable = false, length = 32)
   @Builder.Default
   private AudioProcessingStatus processingStatus = AudioProcessingStatus.PENDING;
 
   @Column(name = "transcription_text", columnDefinition = "TEXT")
   private String transcriptionText;
+
+  @Column(name = "summary_text", columnDefinition = "TEXT")
+  private String summaryText;
 
   @Column(name = "extracted_tags", columnDefinition = "TEXT")
   private String extractedTags;

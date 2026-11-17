@@ -115,6 +115,7 @@ public class HandoverAudioSseService {
                       mapped.urlType(),
                       mapped.processingStatus(),
                       mapped.transcriptionText(),
+                      mapped.summaryText(),
                       mapped.extractedTags(),
                       mapped.recordedAt(),
                       mapped.createdAt(),

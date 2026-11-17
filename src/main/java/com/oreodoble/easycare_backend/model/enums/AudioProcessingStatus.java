@@ -5,6 +5,7 @@ public enum AudioProcessingStatus {
   UPLOADING,
   UPLOADED,
   PROCESSING,
+  EXTRACTING,
   COMPLETED,
   ERROR
 }

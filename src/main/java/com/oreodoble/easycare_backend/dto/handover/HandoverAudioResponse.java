@@ -13,6 +13,7 @@ public record HandoverAudioResponse(
     AudioUrlType urlType,
     AudioProcessingStatus processingStatus,
     String transcriptionText,
+    String summaryText,
     String extractedTags,
     LocalDateTime recordedAt,
     LocalDateTime createdAt,
