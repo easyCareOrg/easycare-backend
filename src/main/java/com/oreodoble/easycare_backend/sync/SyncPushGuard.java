@@ -6,7 +6,6 @@ import com.oreodoble.easycare_backend.model.enums.Role;
 import com.oreodoble.easycare_backend.security.UserPrincipal;
 import com.oreodoble.easycare_backend.sync.dto.PushRequest;
 import com.oreodoble.easycare_backend.sync.dto.TableChanges;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -29,6 +28,7 @@ public class SyncPushGuard {
   private static final Set<String> WRITABLE =
       Set.of(
           "care_memberships",
+          "care_shifts",
           "medications",
           "prescriptions",
           "routines",
@@ -42,13 +42,14 @@ public class SyncPushGuard {
   private static final Set<String> READ_ONLY =
       Set.of("users", "elderlies", "caregiver_assignments", "care_alerts");
   private static final Set<String> OWNER_ONLY =
-      Set.of("care_memberships", "medications", "prescriptions", "routines");
+      Set.of("care_memberships", "care_shifts", "medications", "prescriptions", "routines");
   private final NamedParameterJdbcTemplate jdbc;
 
   public void validate(UserPrincipal principal, PushRequest request) {
+    long dbNow = SyncClocks.currentEpochMillis(jdbc);
     if (request.getLastPulledAt() == null
         || request.getLastPulledAt() < 0
-        || request.getLastPulledAt() > Instant.now().toEpochMilli() + 1000) {
+        || request.getLastPulledAt() > dbNow + 1000) {
       throw badRequest("lastPulledAt debe proceder de un pull válido.");
     }
     // Serialize sync batches, including concurrent creations of the same client-generated UUID.
@@ -76,12 +77,20 @@ public class SyncPushGuard {
       }
       pending.put(table, index);
     }
+    Set<String> deletedMembershipIds = new HashSet<>();
+    TableChanges membershipChanges = request.getChanges().get("care_memberships");
+    if (membershipChanges != null && membershipChanges.getDeleted() != null) {
+      for (String id : membershipChanges.getDeleted()) {
+        deletedMembershipIds.add(uuid(id).toString());
+      }
+    }
+
     List<SyncConflictException.Conflict> conflicts = new ArrayList<>();
     for (String table : pending.keySet().stream().sorted().toList()) {
       for (var entry :
           pending.get(table).entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
         Map<String, Object> existing = row(table, entry.getKey(), true);
-        authorize(principal, table, entry.getValue(), existing, pending);
+        authorize(principal, table, entry.getValue(), existing, pending, deletedMembershipIds);
         conflict(table, entry.getKey(), existing, request.getLastPulledAt(), false, conflicts);
       }
       List<String> deleted = request.getChanges().get(table).getDeleted();
@@ -92,12 +101,13 @@ public class SyncPushGuard {
           throw badRequest("El mismo id se modifica y elimina.");
         Map<String, Object> existing = row(table, id, true);
         if (existing == null) continue; // Idempotent retry of a delete.
-        authorize(principal, table, existing, existing, pending);
+        authorize(principal, table, existing, existing, pending, deletedMembershipIds);
         conflict(table, id, existing, request.getLastPulledAt(), true, conflicts);
       }
     }
     if (!conflicts.isEmpty()) throw new SyncConflictException(conflicts);
     validateCareMembershipCoordinatorInvariants(request, pending);
+    validateCareShiftPayloads(pending);
   }
 
   private void conflict(
@@ -121,11 +131,16 @@ public class SyncPushGuard {
       String table,
       Map<String, Object> record,
       Map<String, Object> existing,
-      Map<String, Map<String, Map<String, Object>>> pending) {
+      Map<String, Map<String, Map<String, Object>>> pending,
+      Set<String> deletedMembershipIds) {
     if (READ_ONLY.contains(table)) return;
     UUID elderlyId = elderlyOf(table, record, pending);
-    if (existing != null && !elderlyId.equals(elderlyOf(table, existing, Map.of())))
+    if (existing != null && !elderlyId.equals(elderlyOf(table, existing, Map.of()))) {
+      if (table.equals("care_shifts")) {
+        throw badRequest("No se puede cambiar elderly_id de un turno.");
+      }
       throw notFound();
+    }
     var elderlies =
         jdbc.queryForList(
             "SELECT family_coordinator_id FROM elderlies WHERE id=:id AND deleted_at IS NULL FOR UPDATE",
@@ -154,7 +169,23 @@ public class SyncPushGuard {
         throw badRequest("Una membresía activa debe incluir al menos un rol válido.");
       }
     }
-    if (record.get("caregiver_id") != null) {
+    if (table.equals("care_shifts") && record != existing) {
+      UUID targetCaregiverId = uuid(record.get("caregiver_id"));
+      boolean creating = existing == null;
+      boolean reassigning =
+          existing != null && !targetCaregiverId.equals(uuid(existing.get("caregiver_id")));
+      if (creating || reassigning) {
+        if (!isActiveCaregiverForElderly(
+            elderlyId,
+            targetCaregiverId,
+            elderlies.getFirst().get("family_coordinator_id"),
+            pending,
+            deletedMembershipIds)) {
+          throw badRequest("El cuidador destino debe estar activo en el mismo mayor.");
+        }
+      }
+    }
+    if (record.get("caregiver_id") != null && !table.equals("care_shifts")) {
       UUID actor = uuid(record.get("caregiver_id"));
       if (!actor.equals(principal.getId())
           && activeRolesOf(elderlyId, actor, elderlies.getFirst().get("family_coordinator_id"))
@@ -275,6 +306,84 @@ public class SyncPushGuard {
 
   private record EffectiveMembership(
       String id, Set<Role> roles, MembershipStatus status, boolean deleted) {}
+
+  private void validateCareShiftPayloads(Map<String, Map<String, Map<String, Object>>> pending) {
+    Map<String, Map<String, Object>> upserts = pending.get("care_shifts");
+    if (upserts == null) {
+      return;
+    }
+    for (var entry : upserts.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
+      CareShiftFields.validate(entry.getValue());
+    }
+  }
+
+  /**
+   * Active CAREGIVER for the elderly, considering pending membership upserts/deletes in the same
+   * batch so a revoked/suspended destination in-flight is rejected.
+   */
+  private boolean isActiveCaregiverForElderly(
+      UUID elderlyId,
+      UUID caregiverId,
+      Object legacyCoordinatorId,
+      Map<String, Map<String, Map<String, Object>>> pending,
+      Set<String> deletedMembershipIds) {
+    EffectiveMembership batchMembership =
+        effectiveMembershipConsideringBatch(elderlyId, caregiverId, pending, deletedMembershipIds);
+    if (batchMembership != null) {
+      return !batchMembership.deleted()
+          && batchMembership.status() == MembershipStatus.ACTIVE
+          && batchMembership.roles().contains(Role.CAREGIVER);
+    }
+
+    Set<Role> roles = activeRolesOf(elderlyId, caregiverId, legacyCoordinatorId);
+    return roles.contains(Role.CAREGIVER);
+  }
+
+  private EffectiveMembership effectiveMembershipConsideringBatch(
+      UUID elderlyId,
+      UUID caregiverId,
+      Map<String, Map<String, Map<String, Object>>> pending,
+      Set<String> deletedMembershipIds) {
+    Map<String, Map<String, Object>> membershipUpserts =
+        pending.getOrDefault("care_memberships", Map.of());
+    for (var entry : membershipUpserts.entrySet()) {
+      Map<String, Object> record = entry.getValue();
+      if (!elderlyId.equals(uuid(record.get("elderly_id")))) {
+        continue;
+      }
+      if (!caregiverId.equals(uuid(record.get("user_id")))) {
+        continue;
+      }
+      return new EffectiveMembership(
+          entry.getKey(),
+          CareMembership.parseRoles(Objects.toString(record.get("roles"), "")),
+          parseMembershipStatus(record.get("status")),
+          false);
+    }
+
+    Map<String, Object> existingMembership = membershipRow(elderlyId, caregiverId);
+    if (existingMembership == null) {
+      return null;
+    }
+    String membershipId = uuid(existingMembership.get("id")).toString();
+    if (deletedMembershipIds.contains(membershipId)) {
+      return new EffectiveMembership(
+          membershipId,
+          CareMembership.parseRoles(Objects.toString(existingMembership.get("roles"), "")),
+          parseMembershipStatus(existingMembership.get("status")),
+          true);
+    }
+    // No membership mutation in this batch for this user: fall through to activeRolesOf.
+    return null;
+  }
+
+  private Map<String, Object> membershipRow(UUID elderlyId, UUID userId) {
+    var rows =
+        jdbc.queryForList(
+            "SELECT id, roles, status, deleted_at FROM care_memberships WHERE elderly_id=:elderly AND user_id=:actor",
+            Map.of("elderly", elderlyId, "actor", userId));
+    return rows.isEmpty() ? null : rows.getFirst();
+  }
 
   private void validateCareMembershipCoordinatorInvariants(
       PushRequest request, Map<String, Map<String, Map<String, Object>>> pending) {

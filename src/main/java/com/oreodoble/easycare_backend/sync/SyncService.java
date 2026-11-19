@@ -1,6 +1,7 @@
 package com.oreodoble.easycare_backend.sync;
 
 import com.oreodoble.easycare_backend.model.CareMembership;
+import com.oreodoble.easycare_backend.model.CareShift;
 import com.oreodoble.easycare_backend.model.CaregiverAssignment;
 import com.oreodoble.easycare_backend.model.DailyTask;
 import com.oreodoble.easycare_backend.model.Elderly;
@@ -17,6 +18,7 @@ import com.oreodoble.easycare_backend.model.VitalSign;
 import com.oreodoble.easycare_backend.model.enums.AssignmentStatus;
 import com.oreodoble.easycare_backend.model.enums.AudioProcessingStatus;
 import com.oreodoble.easycare_backend.model.enums.AudioUrlType;
+import com.oreodoble.easycare_backend.model.enums.CareShiftAssignmentType;
 import com.oreodoble.easycare_backend.model.enums.IncidentSeverity;
 import com.oreodoble.easycare_backend.model.enums.IncidentType;
 import com.oreodoble.easycare_backend.model.enums.MedicationFormat;
@@ -36,7 +38,6 @@ import com.oreodoble.easycare_backend.sync.dto.TableChanges;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -63,6 +64,7 @@ public class SyncService {
           "elderlies",
           "caregiver_assignments",
           "care_memberships",
+          "care_shifts",
           "medications",
           "prescriptions",
           "routines",
@@ -87,7 +89,9 @@ public class SyncService {
 
   @Transactional(readOnly = true)
   public PullResponse pull(UserPrincipal principal, Long lastPulledAt) {
-    long now = LocalDateTime.now(ZoneOffset.UTC).toInstant(ZoneOffset.UTC).toEpochMilli();
+    // Cursor must come from DB clock: updated_at/deleted_at are DB timestamps, and the JVM
+    // host can skew against a Dockerized Postgres enough to hide conflicts and tombstones.
+    long now = SyncClocks.currentEpochMillis(jdbc);
     LocalDateTime since = SyncTimestamps.fromEpochMillis(lastPulledAt);
     SyncScope scope = resolveScope(principal.getId(), since);
 
@@ -366,6 +370,14 @@ public class SyncService {
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
               """;
+          case "care_shifts" ->
+              """
+              SELECT id, elderly_id, caregiver_id, assignment_type, start_date, end_date, week_days,
+                     start_time, end_time, notes, created_at, updated_at, deleted_at
+              FROM care_shifts
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
           case "medications" ->
               """
               SELECT id, elderly_id, name, active_ingredient, format, created_at, updated_at,
@@ -536,6 +548,21 @@ public class SyncService {
               "user_id",
               "roles",
               "status",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "care_shifts" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "caregiver_id",
+              "assignment_type",
+              "start_date",
+              "end_date",
+              "week_days",
+              "start_time",
+              "end_time",
+              "notes",
               "created_at",
               "updated_at",
               "deleted_at");
@@ -738,6 +765,17 @@ public class SyncService {
         record.put("roles", row.get("roles"));
         record.put("status", row.get("status"));
       }
+      case "care_shifts" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("assignment_type", row.get("assignment_type"));
+        record.put("start_date", SyncTimestamps.toIsoDate(row.get("start_date")));
+        record.put("end_date", SyncTimestamps.toIsoDate(row.get("end_date")));
+        record.put("week_days", row.get("week_days"));
+        record.put("start_time", CareShiftFields.formatHhMm(toLocalTime(row.get("start_time"))));
+        record.put("end_time", CareShiftFields.formatHhMm(toLocalTime(row.get("end_time"))));
+        record.put("notes", row.get("notes"));
+      }
       case "medications" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
         record.put("name", row.get("name"));
@@ -932,6 +970,7 @@ public class SyncService {
       case "elderlies" -> upsertElderly(id, record);
       case "caregiver_assignments" -> upsertAssignment(id, record);
       case "care_memberships" -> upsertCareMembership(id, record);
+      case "care_shifts" -> upsertCareShift(id, record);
       case "medications" -> upsertMedication(id, record);
       case "prescriptions" -> upsertPrescription(id, record);
       case "routines" -> upsertRoutine(id, record);
@@ -1153,6 +1192,45 @@ public class SyncService {
                 .addValue("formerCoordinator", userId)
                 .addValue("nextCoordinator", remainingCoordinators.getFirst()));
       }
+    }
+  }
+
+  private void upsertCareShift(UUID id, Map<String, Object> record) {
+    CareShiftFields.validate(record);
+
+    CareShift existing = entityManager.find(CareShift.class, id);
+    CareShift shift = existing != null ? existing : new CareShift();
+    if (existing == null) {
+      shift.setId(id);
+    } else {
+      UUID incomingElderly = SyncTimestamps.parseUuid(record.get("elderly_id"));
+      if (incomingElderly != null
+          && existing.getElderly() != null
+          && !incomingElderly.equals(existing.getElderly().getId())) {
+        throw new org.springframework.web.server.ResponseStatusException(
+            org.springframework.http.HttpStatus.BAD_REQUEST,
+            "No se puede cambiar elderly_id de un turno.");
+      }
+    }
+
+    CareShiftAssignmentType type = CareShiftFields.parseType(record.get("assignment_type"));
+    shift.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    shift.setCaregiver(
+        entityManager.getReference(
+            User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
+    shift.setAssignmentType(type);
+    shift.setStartDate(CareShiftFields.requireDate(record.get("start_date"), "start_date"));
+    shift.setEndDate(CareShiftFields.optionalDate(record.get("end_date"), "end_date"));
+    String weekDays = CareShiftFields.optionalString(record.get("week_days"));
+    shift.setWeekDays(weekDays == null ? null : CareShiftFields.normalizeWeekDays(weekDays));
+    shift.setStartTime(CareShiftFields.requireTime(record.get("start_time"), "start_time"));
+    shift.setEndTime(CareShiftFields.requireTime(record.get("end_time"), "end_time"));
+    shift.setNotes(CareShiftFields.optionalString(record.get("notes")));
+    shift.setDeletedAt(null);
+    if (existing == null) {
+      entityManager.persist(shift);
     }
   }
 
@@ -1591,6 +1669,19 @@ public class SyncService {
     if (existing == null) {
       entityManager.persist(entry);
     }
+  }
+
+  private static java.time.LocalTime toLocalTime(Object value) {
+    if (value == null) {
+      return null;
+    }
+    if (value instanceof java.time.LocalTime localTime) {
+      return localTime;
+    }
+    if (value instanceof java.sql.Time time) {
+      return time.toLocalTime();
+    }
+    return java.time.LocalTime.parse(value.toString());
   }
 
   private static String asString(Object value) {
