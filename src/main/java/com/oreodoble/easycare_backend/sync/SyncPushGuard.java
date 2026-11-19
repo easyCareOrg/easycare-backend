@@ -29,6 +29,7 @@ public class SyncPushGuard {
       Set.of(
           "care_memberships",
           "care_shifts",
+          "visits",
           "medications",
           "prescriptions",
           "routines",
@@ -42,7 +43,8 @@ public class SyncPushGuard {
   private static final Set<String> READ_ONLY =
       Set.of("users", "elderlies", "caregiver_assignments", "care_alerts");
   private static final Set<String> OWNER_ONLY =
-      Set.of("care_memberships", "care_shifts", "medications", "prescriptions", "routines");
+      Set.of(
+          "care_memberships", "care_shifts", "visits", "medications", "prescriptions", "routines");
   private final NamedParameterJdbcTemplate jdbc;
 
   public void validate(UserPrincipal principal, PushRequest request) {
@@ -108,6 +110,7 @@ public class SyncPushGuard {
     if (!conflicts.isEmpty()) throw new SyncConflictException(conflicts);
     validateCareMembershipCoordinatorInvariants(request, pending);
     validateCareShiftPayloads(pending);
+    validateVisitPayloads(pending);
   }
 
   private void conflict(
@@ -138,6 +141,9 @@ public class SyncPushGuard {
     if (existing != null && !elderlyId.equals(elderlyOf(table, existing, Map.of()))) {
       if (table.equals("care_shifts")) {
         throw badRequest("No se puede cambiar elderly_id de un turno.");
+      }
+      if (table.equals("visits")) {
+        throw badRequest("No se puede cambiar elderly_id de una visita.");
       }
       throw notFound();
     }
@@ -183,6 +189,19 @@ public class SyncPushGuard {
             deletedMembershipIds)) {
           throw badRequest("El cuidador destino debe estar activo en el mismo mayor.");
         }
+      }
+    }
+    if (table.equals("visits") && record != existing) {
+      UUID attendeeId = uuid(record.get("attendee_id"));
+      boolean changed = existing == null || !attendeeId.equals(uuid(existing.get("attendee_id")));
+      if (changed
+          && !isActiveMemberOfElderly(
+              elderlyId,
+              attendeeId,
+              elderlies.getFirst().get("family_coordinator_id"),
+              pending,
+              deletedMembershipIds)) {
+        throw badRequest("La persona encargada debe ser un miembro activo del círculo.");
       }
     }
     if (record.get("caregiver_id") != null && !table.equals("care_shifts")) {
@@ -315,6 +334,36 @@ public class SyncPushGuard {
     for (var entry : upserts.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
       CareShiftFields.validate(entry.getValue());
     }
+  }
+
+  private void validateVisitPayloads(Map<String, Map<String, Map<String, Object>>> pending) {
+    Map<String, Map<String, Object>> upserts = pending.get("visits");
+    if (upserts == null) {
+      return;
+    }
+    for (var entry : upserts.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
+      VisitFields.validate(entry.getValue());
+    }
+  }
+
+  /**
+   * Active member (any role) of the elderly's circle, considering membership changes in the same
+   * batch.
+   */
+  private boolean isActiveMemberOfElderly(
+      UUID elderlyId,
+      UUID userId,
+      Object legacyCoordinatorId,
+      Map<String, Map<String, Map<String, Object>>> pending,
+      Set<String> deletedMembershipIds) {
+    EffectiveMembership batchMembership =
+        effectiveMembershipConsideringBatch(elderlyId, userId, pending, deletedMembershipIds);
+    if (batchMembership != null) {
+      return !batchMembership.deleted()
+          && batchMembership.status() == MembershipStatus.ACTIVE
+          && !batchMembership.roles().isEmpty();
+    }
+    return !activeRolesOf(elderlyId, userId, legacyCoordinatorId).isEmpty();
   }
 
   /**
