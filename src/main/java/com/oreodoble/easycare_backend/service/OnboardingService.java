@@ -314,6 +314,8 @@ public class OnboardingService {
       jdbc.update("DELETE FROM incidents WHERE elderly_id IN (:elderlyIds)", elderlyParam);
       jdbc.update("DELETE FROM log_entries WHERE elderly_id IN (:elderlyIds)", elderlyParam);
       jdbc.update("DELETE FROM handover_audios WHERE elderly_id IN (:elderlyIds)", elderlyParam);
+      jdbc.update("DELETE FROM care_visits WHERE elderly_id IN (:elderlyIds)", elderlyParam);
+      jdbc.update("DELETE FROM care_shifts WHERE elderly_id IN (:elderlyIds)", elderlyParam);
       jdbc.update("DELETE FROM care_invitations WHERE elderly_id IN (:elderlyIds)", elderlyParam);
       jdbc.update(
           "DELETE FROM caregiver_assignments WHERE elderly_id IN (:elderlyIds)", elderlyParam);

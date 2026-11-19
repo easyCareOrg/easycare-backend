@@ -33,6 +33,7 @@ public class SyncPushGuard {
       Set.of(
           "care_memberships",
           "care_shifts",
+          "care_visits",
           "medications",
           "prescriptions",
           "routines",
@@ -46,7 +47,13 @@ public class SyncPushGuard {
   private static final Set<String> READ_ONLY =
       Set.of("users", "elderlies", "caregiver_assignments", "care_alerts");
   private static final Set<String> OWNER_ONLY =
-      Set.of("care_memberships", "care_shifts", "medications", "prescriptions", "routines");
+      Set.of(
+          "care_memberships",
+          "care_shifts",
+          "care_visits",
+          "medications",
+          "prescriptions",
+          "routines");
   private static final Set<String> ELDERLY_WRITABLE = Set.of("medication_logs");
 
   private final NamedParameterJdbcTemplate jdbc;
@@ -149,6 +156,7 @@ public class SyncPushGuard {
     if (!conflicts.isEmpty()) throw new SyncConflictException(conflicts);
     validateCareMembershipCoordinatorInvariants(request, pending);
     validateCareShiftPayloads(pending);
+    validateCareVisitPayloads(pending);
     return Set.copyOf(noopMedicationLogIds);
   }
 
@@ -338,8 +346,8 @@ public class SyncPushGuard {
 
     UUID elderlyId = elderlyOf(table, record, pending);
     if (existing != null && !elderlyId.equals(elderlyOf(table, existing, Map.of()))) {
-      if (table.equals("care_shifts")) {
-        throw badRequest("No se puede cambiar elderly_id de un turno.");
+      if (table.equals("care_shifts") || table.equals("care_visits")) {
+        throw badRequest("No se puede cambiar elderly_id de este registro.");
       }
       throw notFound();
     }
@@ -384,7 +392,9 @@ public class SyncPushGuard {
         }
       }
     }
-    if (record.get("caregiver_id") != null && !table.equals("care_shifts")) {
+    if (record.get("caregiver_id") != null
+        && !table.equals("care_shifts")
+        && !table.equals("care_visits")) {
       UUID actor = uuid(record.get("caregiver_id"));
       if (!actor.equals(principal.getId())
           && activeRolesOf(
@@ -696,6 +706,16 @@ public class SyncPushGuard {
     }
     for (var entry : upserts.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
       CareShiftFields.validate(entry.getValue());
+    }
+  }
+
+  private void validateCareVisitPayloads(Map<String, Map<String, Map<String, Object>>> pending) {
+    Map<String, Map<String, Object>> upserts = pending.get("care_visits");
+    if (upserts == null) {
+      return;
+    }
+    for (var entry : upserts.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
+      CareVisitFields.validate(entry.getValue());
     }
   }
 
