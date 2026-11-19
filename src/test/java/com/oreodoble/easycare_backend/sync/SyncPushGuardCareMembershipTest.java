@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
@@ -47,6 +48,9 @@ class SyncPushGuardCareMembershipTest {
   void setUp() {
     guard = new SyncPushGuard(namedJdbc);
     lenient().when(namedJdbc.getJdbcTemplate()).thenReturn(rawJdbc);
+    lenient()
+        .when(rawJdbc.queryForObject(contains("clock_timestamp"), eq(Long.class)))
+        .thenReturn(10_000L);
   }
 
   private UserPrincipal principalOf(UUID userId, Role legacyRole) {
@@ -161,6 +165,26 @@ class SyncPushGuardCareMembershipTest {
                   .isEqualTo(HttpStatus.BAD_REQUEST);
               org.assertj.core.api.Assertions.assertThat(rse.getReason())
                   .containsIgnoringCase("coordinador familiar activo");
+            });
+  }
+
+  @Test
+  void rechazaLastPulledAtFuturoRespectoAlRelojDb() {
+    PushRequest request = new PushRequest();
+    // DB clock stubbed at 10_000; tolerance is +1000 → 11_001 must be rejected.
+    request.setLastPulledAt(11_001L);
+    request.setChanges(Map.of());
+
+    assertThatThrownBy(
+            () -> guard.validate(principalOf(coordinatorId, Role.FAMILY_COORDINATOR), request))
+        .isInstanceOf(ResponseStatusException.class)
+        .satisfies(
+            ex -> {
+              ResponseStatusException rse = (ResponseStatusException) ex;
+              org.assertj.core.api.Assertions.assertThat(rse.getStatusCode())
+                  .isEqualTo(HttpStatus.BAD_REQUEST);
+              org.assertj.core.api.Assertions.assertThat(rse.getReason())
+                  .containsIgnoringCase("lastPulledAt");
             });
   }
 

@@ -65,6 +65,7 @@ class SyncIntegrationTest {
     jdbc.update("DELETE FROM daily_tasks WHERE elderly_id IN (:ids)", params);
     jdbc.update("DELETE FROM routines WHERE elderly_id IN (:ids)", params);
     jdbc.update("DELETE FROM log_entries WHERE elderly_id IN (:ids)", params);
+    jdbc.update("DELETE FROM care_shifts WHERE elderly_id IN (:ids)", params);
     jdbc.update("DELETE FROM care_memberships WHERE elderly_id IN (:ids)", params);
     jdbc.update("DELETE FROM caregiver_assignments WHERE elderly_id IN (:ids)", params);
     jdbc.update("DELETE FROM elderlies WHERE id IN (:ids)", params);
