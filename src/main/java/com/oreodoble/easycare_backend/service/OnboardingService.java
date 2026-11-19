@@ -59,11 +59,14 @@ public class OnboardingService {
 
   @Transactional
   public OnboardingCircleResponse createCircle(UUID userId, CreateCircleRequest request) {
+    lockUserRow(userId);
     User user =
         userRepository
             .findById(userId)
             .orElseThrow(
                 () -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Usuario no válido"));
+
+    assertNotElderlyAccount(user);
 
     String bloodType = normalizeBloodType(request.bloodType());
     Elderly elderly =
@@ -114,6 +117,7 @@ public class OnboardingService {
     if (roles.isEmpty()) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debes indicar al menos un rol");
     }
+    validateInvitationRoles(roles);
 
     LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
     CareInvitation invitation =
@@ -185,6 +189,8 @@ public class OnboardingService {
 
   @Transactional
   public OnboardingCircleResponse acceptInvitation(UUID userId, AcceptInvitationRequest request) {
+    // Same lock order as createCircle: user row first, then invitation/ficha.
+    lockUserRow(userId);
     User user =
         userRepository
             .findById(userId)
@@ -192,6 +198,8 @@ public class OnboardingService {
                 () -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Usuario no válido"));
 
     String code = request.code().trim().toUpperCase();
+    // Serialize concurrent accepts of the same code and exclusivity checks for ELDERLY.
+    lockInvitationByCode(code);
     CareInvitation invitation =
         invitationRepository
             .findByCode(code)
@@ -221,9 +229,19 @@ public class OnboardingService {
       throw new ResponseStatusException(
           HttpStatus.BAD_REQUEST, "La invitación no tiene roles válidos");
     }
+    validateInvitationRoles(roles);
 
     Elderly elderly = invitation.getElderly();
-    membershipService.upsertMembership(
+    lockElderlyRow(elderly.getId());
+
+    boolean elderlyInvite = roles.contains(Role.ELDERLY);
+    if (elderlyInvite) {
+      assertCanAcceptElderlyInvitation(user, elderly.getId());
+    } else {
+      assertCanAcceptOperationalInvitation(user);
+    }
+
+    membershipService.upsertMembershipInCurrentTransaction(
         elderly.getId(), user.getId(), MembershipStatus.ACTIVE, roles);
 
     if (roles.contains(Role.CAREGIVER)) {
@@ -236,7 +254,9 @@ public class OnboardingService {
     invitationRepository.save(invitation);
 
     user.setOnboardingComplete(true);
-    if (user.getRole() == null) {
+    if (elderlyInvite) {
+      user.setRole(Role.ELDERLY);
+    } else if (user.getRole() == null) {
       user.setRole(
           roles.contains(Role.FAMILY_COORDINATOR) ? Role.FAMILY_COORDINATOR : Role.CAREGIVER);
     }
@@ -316,6 +336,133 @@ public class OnboardingService {
     jdbc.update("DELETE FROM care_memberships WHERE user_id = :userId", userParam);
     jdbc.update("DELETE FROM refresh_tokens WHERE user_id = :userId", userParam);
     jdbc.update("DELETE FROM users WHERE id = :userId", userParam);
+  }
+
+  private void validateInvitationRoles(Set<Role> roles) {
+    if (roles.contains(Role.ELDERLY)) {
+      if (roles.size() != 1) {
+        throw new ResponseStatusException(
+            HttpStatus.BAD_REQUEST, "La invitación de adulto mayor debe ser exclusiva");
+      }
+      return;
+    }
+    if (roles.stream()
+        .anyMatch(role -> role != Role.CAREGIVER && role != Role.FAMILY_COORDINATOR)) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Roles de invitación no válidos");
+    }
+  }
+
+  private void assertNotElderlyAccount(User user) {
+    if (user.getRole() == Role.ELDERLY || hasActiveElderlyMembership(user.getId())) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "Una cuenta de adulto mayor no puede crear círculos");
+    }
+  }
+
+  private void assertCanAcceptElderlyInvitation(User user, UUID elderlyId) {
+    if (user.getRole() == Role.CAREGIVER || user.getRole() == Role.FAMILY_COORDINATOR) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "Una cuenta operativa no puede convertirse en adulto mayor");
+    }
+    if (hasActiveOperationalMembership(user.getId())) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "Una cuenta operativa no puede convertirse en adulto mayor");
+    }
+
+    List<UUID> activeElderlyMemberships =
+        jdbc.query(
+            """
+            SELECT elderly_id FROM care_memberships
+            WHERE user_id = :userId
+              AND status = 'ACTIVE'
+              AND deleted_at IS NULL
+              AND roles LIKE '%ELDERLY%'
+            FOR UPDATE
+            """,
+            new MapSqlParameterSource("userId", user.getId()),
+            (rs, rowNum) -> rs.getObject("elderly_id", UUID.class));
+    for (UUID activeElderlyId : activeElderlyMemberships) {
+      if (!activeElderlyId.equals(elderlyId)) {
+        throw new ResponseStatusException(
+            HttpStatus.BAD_REQUEST, "Ya tienes una ficha de adulto mayor activa");
+      }
+    }
+
+    List<UUID> existingAccountForElderly =
+        jdbc.query(
+            """
+            SELECT user_id FROM care_memberships
+            WHERE elderly_id = :elderlyId
+              AND status = 'ACTIVE'
+              AND deleted_at IS NULL
+              AND roles LIKE '%ELDERLY%'
+            FOR UPDATE
+            """,
+            new MapSqlParameterSource("elderlyId", elderlyId),
+            (rs, rowNum) -> rs.getObject("user_id", UUID.class));
+    for (UUID existingUserId : existingAccountForElderly) {
+      if (!existingUserId.equals(user.getId())) {
+        throw new ResponseStatusException(
+            HttpStatus.CONFLICT, "Esta ficha ya tiene una cuenta de adulto mayor activa");
+      }
+    }
+  }
+
+  private void assertCanAcceptOperationalInvitation(User user) {
+    if (user.getRole() == Role.ELDERLY || hasActiveElderlyMembership(user.getId())) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST,
+          "Una cuenta de adulto mayor no puede canjear invitaciones operativas");
+    }
+  }
+
+  private boolean hasActiveElderlyMembership(UUID userId) {
+    Integer count =
+        jdbc.queryForObject(
+            """
+            SELECT count(*) FROM care_memberships
+            WHERE user_id = :userId
+              AND status = 'ACTIVE'
+              AND deleted_at IS NULL
+              AND roles LIKE '%ELDERLY%'
+            """,
+            new MapSqlParameterSource("userId", userId), Integer.class);
+    return count != null && count > 0;
+  }
+
+  private boolean hasActiveOperationalMembership(UUID userId) {
+    Integer count =
+        jdbc.queryForObject(
+            """
+            SELECT count(*) FROM care_memberships
+            WHERE user_id = :userId
+              AND status = 'ACTIVE'
+              AND deleted_at IS NULL
+              AND (roles LIKE '%CAREGIVER%' OR roles LIKE '%FAMILY_COORDINATOR%')
+            """,
+            new MapSqlParameterSource("userId", userId), Integer.class);
+    return count != null && count > 0;
+  }
+
+  private void lockUserRow(UUID userId) {
+    jdbc.query(
+        "SELECT id FROM users WHERE id = :id FOR UPDATE",
+        new MapSqlParameterSource("id", userId),
+        (rs, rowNum) -> rs.getObject("id", UUID.class));
+  }
+
+  private void lockInvitationByCode(String code) {
+    jdbc.query(
+        "SELECT id FROM care_invitations WHERE code = :code FOR UPDATE",
+        new MapSqlParameterSource("code", code),
+        (rs, rowNum) -> rs.getObject("id", UUID.class));
+  }
+
+  private void lockElderlyRow(UUID elderlyId) {
+    jdbc.query(
+        "SELECT id FROM elderlies WHERE id = :id FOR UPDATE",
+        new MapSqlParameterSource("id", elderlyId),
+        (rs, rowNum) -> rs.getObject("id", UUID.class));
   }
 
   private void scheduleMembershipUpsert(UUID elderlyId, UUID userId, Set<Role> roles) {
