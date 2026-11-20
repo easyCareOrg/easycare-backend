@@ -33,7 +33,7 @@ public class SyncPushGuard {
       Set.of(
           "care_memberships",
           "care_shifts",
-          "care_visits",
+          "visits",
           "medications",
           "prescriptions",
           "routines",
@@ -48,14 +48,8 @@ public class SyncPushGuard {
       Set.of("users", "elderlies", "caregiver_assignments", "care_alerts");
   private static final Set<String> OWNER_ONLY =
       Set.of(
-          "care_memberships",
-          "care_shifts",
-          "care_visits",
-          "medications",
-          "prescriptions",
-          "routines");
+          "care_memberships", "care_shifts", "visits", "medications", "prescriptions", "routines");
   private static final Set<String> ELDERLY_WRITABLE = Set.of("medication_logs");
-
   private final NamedParameterJdbcTemplate jdbc;
 
   /**
@@ -156,7 +150,7 @@ public class SyncPushGuard {
     if (!conflicts.isEmpty()) throw new SyncConflictException(conflicts);
     validateCareMembershipCoordinatorInvariants(request, pending);
     validateCareShiftPayloads(pending);
-    validateCareVisitPayloads(pending);
+    validateVisitPayloads(pending);
     return Set.copyOf(noopMedicationLogIds);
   }
 
@@ -346,8 +340,11 @@ public class SyncPushGuard {
 
     UUID elderlyId = elderlyOf(table, record, pending);
     if (existing != null && !elderlyId.equals(elderlyOf(table, existing, Map.of()))) {
-      if (table.equals("care_shifts") || table.equals("care_visits")) {
+      if (table.equals("care_shifts")) {
         throw badRequest("No se puede cambiar elderly_id de este registro.");
+      }
+      if (table.equals("visits")) {
+        throw badRequest("No se puede cambiar elderly_id de una visita.");
       }
       throw notFound();
     }
@@ -392,9 +389,20 @@ public class SyncPushGuard {
         }
       }
     }
-    if (record.get("caregiver_id") != null
-        && !table.equals("care_shifts")
-        && !table.equals("care_visits")) {
+    // Every create/update re-checks the attendee (not only when it changes), so an edit can never
+    // keep a member who was deactivated or revoked, including in this same batch. Deletes skip it.
+    if (table.equals("visits") && record != existing) {
+      UUID attendeeId = uuid(record.get("attendee_id"));
+      if (!isActiveMemberOfElderly(
+          elderlyId,
+          attendeeId,
+          elderlies.getFirst().get("family_coordinator_id"),
+          pending,
+          deletedMembershipIds)) {
+        throw badRequest("La persona encargada debe ser un miembro activo del círculo.");
+      }
+    }
+    if (record.get("caregiver_id") != null && !table.equals("care_shifts")) {
       UUID actor = uuid(record.get("caregiver_id"));
       if (!actor.equals(principal.getId())
           && activeRolesOf(
@@ -709,16 +717,40 @@ public class SyncPushGuard {
     }
   }
 
-  private void validateCareVisitPayloads(Map<String, Map<String, Map<String, Object>>> pending) {
-    Map<String, Map<String, Object>> upserts = pending.get("care_visits");
+  private void validateVisitPayloads(Map<String, Map<String, Map<String, Object>>> pending) {
+    Map<String, Map<String, Object>> upserts = pending.get("visits");
     if (upserts == null) {
       return;
     }
     for (var entry : upserts.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
-      CareVisitFields.validate(entry.getValue());
+      VisitFields.validate(entry.getValue());
     }
   }
 
+  /**
+   * Active member (any role) of the elderly's circle, considering membership changes in the same
+   * batch.
+   */
+  private boolean isActiveMemberOfElderly(
+      UUID elderlyId,
+      UUID userId,
+      Object legacyCoordinatorId,
+      Map<String, Map<String, Map<String, Object>>> pending,
+      Set<String> deletedMembershipIds) {
+    EffectiveMembership batchMembership =
+        effectiveMembershipConsideringBatch(elderlyId, userId, pending, deletedMembershipIds);
+    if (batchMembership != null) {
+      return !batchMembership.deleted()
+          && batchMembership.status() == MembershipStatus.ACTIVE
+          && !batchMembership.roles().isEmpty();
+    }
+    return !activeRolesOf(elderlyId, userId, legacyCoordinatorId, false).isEmpty();
+  }
+
+  /**
+   * Active CAREGIVER for the elderly, considering pending membership upserts/deletes in the same
+   * batch so a revoked/suspended destination in-flight is rejected.
+   */
   private boolean isActiveCaregiverForElderly(
       UUID elderlyId,
       UUID caregiverId,

@@ -259,6 +259,71 @@ class OnboardingApiIntegrationTest {
   }
 
   @Test
+  void deleteAccountClearsLegacyCareVisitsWhenTablePresent() throws Exception {
+    User coordinator = createIncompleteUser();
+    String coordinatorToken = jwtService.generateToken(new UserPrincipal(coordinator));
+
+    HttpResponse<String> circle =
+        post(
+            coordinatorToken,
+            "/api/onboarding/create-circle",
+            """
+            {
+              "firstName": "Legacy",
+              "lastName": "Visit",
+              "alsoCaregiver": false
+            }
+            """);
+    assertThat(circle.statusCode()).isEqualTo(201);
+    UUID elderlyId = UUID.fromString(JsonPath.read(circle.body(), "$.data.elderlyId"));
+    elderlyIds.add(elderlyId);
+    String freshToken = JsonPath.read(circle.body(), "$.data.auth.accessToken");
+
+    boolean createdLegacyTable = false;
+    Boolean alreadyPresent =
+        jdbc.getJdbcTemplate()
+            .queryForObject("SELECT to_regclass('public.care_visits') IS NOT NULL", Boolean.class);
+    if (!Boolean.TRUE.equals(alreadyPresent)) {
+      jdbc.getJdbcTemplate()
+          .execute(
+              """
+              CREATE TABLE public.care_visits (
+                id UUID PRIMARY KEY,
+                elderly_id UUID NOT NULL REFERENCES public.elderlies(id)
+              )
+              """);
+      createdLegacyTable = true;
+    }
+
+    UUID legacyVisitId = UUID.randomUUID();
+    try {
+      insertSyntheticLegacyCareVisit(legacyVisitId, elderlyId, createdLegacyTable);
+
+      HttpRequest deleteRequest =
+          HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/onboarding/account"))
+              .header("Authorization", "Bearer " + freshToken)
+              .DELETE()
+              .build();
+      HttpResponse<String> deleted = HTTP.send(deleteRequest, HttpResponse.BodyHandlers.ofString());
+
+      assertThat(deleted.statusCode()).isEqualTo(200);
+      assertThat(userRepository.findById(coordinator.getId())).isEmpty();
+      Integer remainingLegacy =
+          jdbc.queryForObject(
+              "SELECT count(*) FROM care_visits WHERE id = :id",
+              Map.of("id", legacyVisitId),
+              Integer.class);
+      assertThat(remainingLegacy).isZero();
+    } finally {
+      if (createdLegacyTable) {
+        jdbc.getJdbcTemplate().execute("DROP TABLE IF EXISTS public.care_visits");
+      } else {
+        jdbc.update("DELETE FROM care_visits WHERE id = :id", Map.of("id", legacyVisitId));
+      }
+    }
+  }
+
+  @Test
   void coordinatorCanListAndRevokePendingInvitationsWhileCaregiverIsForbidden() throws Exception {
     User coordinator = createIncompleteUser();
     String coordinatorToken = jwtService.generateToken(new UserPrincipal(coordinator));
@@ -678,6 +743,28 @@ class OnboardingApiIntegrationTest {
               assertThat(row.get("id")).isEqualTo(userC.getId().toString());
               assertThat(row.get("phone")).isEqualTo("699 111 222");
             });
+  }
+
+  private void insertSyntheticLegacyCareVisit(
+      UUID legacyVisitId, UUID elderlyId, boolean minimalSchema) {
+    if (minimalSchema) {
+      jdbc.update(
+          "INSERT INTO care_visits (id, elderly_id) VALUES (:id, :elderlyId)",
+          Map.of("id", legacyVisitId, "elderlyId", elderlyId));
+      return;
+    }
+    // Full shape from the pre-merge care_visits entity (NOT NULL columns).
+    jdbc.update(
+        """
+        INSERT INTO care_visits (
+          id, elderly_id, visit_date, start_time, end_time, title, modality, location,
+          companion_type, created_at, updated_at
+        ) VALUES (
+          :id, :elderlyId, DATE '2026-11-20', TIME '09:00', TIME '10:00', 'Legacy',
+          'HOME', 'Domicilio habitual', 'FAMILY', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+        )
+        """,
+        Map.of("id", legacyVisitId, "elderlyId", elderlyId));
   }
 
   private User createIncompleteUser() {

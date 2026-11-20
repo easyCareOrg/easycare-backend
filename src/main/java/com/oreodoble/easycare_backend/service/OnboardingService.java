@@ -314,7 +314,15 @@ public class OnboardingService {
       jdbc.update("DELETE FROM incidents WHERE elderly_id IN (:elderlyIds)", elderlyParam);
       jdbc.update("DELETE FROM log_entries WHERE elderly_id IN (:elderlyIds)", elderlyParam);
       jdbc.update("DELETE FROM handover_audios WHERE elderly_id IN (:elderlyIds)", elderlyParam);
-      jdbc.update("DELETE FROM care_visits WHERE elderly_id IN (:elderlyIds)", elderlyParam);
+      jdbc.update("DELETE FROM visits WHERE elderly_id IN (:elderlyIds)", elderlyParam);
+      // Legacy branch installs may still hold care_visits rows with FK to elderlies.
+      Boolean legacyCareVisits =
+          jdbc.getJdbcTemplate()
+              .queryForObject(
+                  "SELECT to_regclass('public.care_visits') IS NOT NULL", Boolean.class);
+      if (Boolean.TRUE.equals(legacyCareVisits)) {
+        jdbc.update("DELETE FROM care_visits WHERE elderly_id IN (:elderlyIds)", elderlyParam);
+      }
       jdbc.update("DELETE FROM care_shifts WHERE elderly_id IN (:elderlyIds)", elderlyParam);
       jdbc.update("DELETE FROM care_invitations WHERE elderly_id IN (:elderlyIds)", elderlyParam);
       jdbc.update(

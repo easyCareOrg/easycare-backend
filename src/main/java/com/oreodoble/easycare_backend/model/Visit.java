@@ -1,6 +1,5 @@
 package com.oreodoble.easycare_backend.model;
 
-import com.oreodoble.easycare_backend.model.enums.VisitCompanionType;
 import com.oreodoble.easycare_backend.model.enums.VisitModality;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -21,10 +20,17 @@ import lombok.Setter;
 import org.hibernate.annotations.SQLDelete;
 import org.hibernate.annotations.SQLRestriction;
 
+/**
+ * External medical appointment or home visit by a social/health professional. Coordinators write;
+ * every active member of the circle reads.
+ */
 @Entity
 @Table(
-    name = "care_visits",
-    indexes = {@Index(name = "idx_care_visits_elderly_id", columnList = "elderly_id")})
+    name = "visits",
+    indexes = {
+      @Index(name = "idx_visits_elderly_id", columnList = "elderly_id"),
+      @Index(name = "idx_visits_visit_date", columnList = "visit_date")
+    })
 @Getter
 @Setter
 @NoArgsConstructor
@@ -32,46 +38,46 @@ import org.hibernate.annotations.SQLRestriction;
 @Builder
 @SQLDelete(
     sql =
-        "UPDATE care_visits SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id=?")
+        "UPDATE visits SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id=?")
 @SQLRestriction("deleted_at IS NULL")
-public class CareVisit extends BaseEntity {
+public class Visit extends BaseEntity {
 
   @ManyToOne(fetch = FetchType.LAZY)
   @JoinColumn(name = "elderly_id", nullable = false)
   private Elderly elderly;
 
-  /** Civil calendar date in the care locale; not a UTC instant. */
-  @Column(name = "visit_date", nullable = false)
-  private LocalDate visitDate;
-
-  /** Civil local time HH:mm; not converted to UTC. */
-  @Column(name = "start_time", nullable = false)
-  private LocalTime startTime;
-
-  /** Civil local time HH:mm; must be after {@link #startTime} on the same day. */
-  @Column(name = "end_time", nullable = false)
-  private LocalTime endTime;
-
   @Column(name = "title", nullable = false, length = 200)
   private String title;
 
-  @Column(name = "professional_name", length = 200)
-  private String professionalName;
-
-  @Column(name = "specialty", length = 200)
-  private String specialty;
+  /** Professional or specialty; optional. */
+  @Column(name = "professional", length = 200)
+  private String professional;
 
   @Enumerated(EnumType.STRING)
   @Column(name = "modality", nullable = false)
   private VisitModality modality;
 
-  @Column(name = "location", nullable = false, length = 500)
+  /** Civil calendar date in the care locale; not a UTC instant. */
+  @Column(name = "visit_date", nullable = false)
+  private LocalDate visitDate;
+
+  /** Civil local time HH:mm. */
+  @Column(name = "start_time", nullable = false)
+  private LocalTime startTime;
+
+  /** Civil local time HH:mm, strictly after {@link #startTime} (same day). */
+  @Column(name = "end_time", nullable = false)
+  private LocalTime endTime;
+
+  /** Address; always "Domicilio habitual" for HOME visits. */
+  @Column(name = "location", nullable = false, length = 300)
   private String location;
 
-  @Enumerated(EnumType.STRING)
-  @Column(name = "companion_type", nullable = false)
-  private VisitCompanionType companionType;
+  /** Active circle member (family or caregiver) who accompanies or receives the professional. */
+  @ManyToOne(fetch = FetchType.LAZY)
+  @JoinColumn(name = "attendee_id", nullable = false)
+  private User attendee;
 
-  @Column(name = "preparation_notes", length = 2000)
-  private String preparationNotes;
+  @Column(name = "notes", length = 2000)
+  private String notes;
 }

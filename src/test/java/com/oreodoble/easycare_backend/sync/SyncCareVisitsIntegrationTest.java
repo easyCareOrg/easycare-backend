@@ -29,6 +29,10 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 
+/**
+ * ELDERLY agenda coverage on the official {@code visits} contract (replaces the former care_visits
+ * parallel tests).
+ */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class SyncCareVisitsIntegrationTest {
 
@@ -64,16 +68,20 @@ class SyncCareVisitsIntegrationTest {
     elderly = elderly(coordinator);
     otherElderly = elderly(otherOwner);
     careMembershipService.upsertMembership(
+        elderly, coordinatorId, MembershipStatus.ACTIVE, Set.of(Role.FAMILY_COORDINATOR));
+    careMembershipService.upsertMembership(
         elderly, caregiverId, MembershipStatus.ACTIVE, Set.of(Role.CAREGIVER));
     careMembershipService.upsertMembership(
         elderly, elderlyUserId, MembershipStatus.ACTIVE, Set.of(Role.ELDERLY));
+    careMembershipService.upsertMembership(
+        otherElderly, otherOwnerId, MembershipStatus.ACTIVE, Set.of(Role.FAMILY_COORDINATOR));
     token = jwt.generateToken(new UserPrincipal(coordinator));
   }
 
   @AfterEach
   void cleanUp() {
     var params = Map.of("ids", elderlyIds, "users", userIds);
-    jdbc.update("DELETE FROM care_visits WHERE elderly_id IN (:ids)", params);
+    jdbc.update("DELETE FROM visits WHERE elderly_id IN (:ids)", params);
     jdbc.update("DELETE FROM care_memberships WHERE elderly_id IN (:ids)", params);
     jdbc.update("DELETE FROM caregiver_assignments WHERE elderly_id IN (:ids)", params);
     jdbc.update("DELETE FROM elderlies WHERE id IN (:ids)", params);
@@ -81,62 +89,33 @@ class SyncCareVisitsIntegrationTest {
   }
 
   @Test
-  void coordinatorCreatesEditsDeletesAndAuthorizedUsersPull() throws Exception {
+  void coordinatorVisitAppearsInElderlyPullWithAgendaProjectionAndTombstone() throws Exception {
     UUID visitId = UUID.randomUUID();
-    assertThat(push("created", visit(visitId, elderly, homeExtras()), pullTimestamp()).statusCode())
-        .isEqualTo(200);
-
-    Map<String, Object> row =
-        jdbc.queryForMap("SELECT * FROM care_visits WHERE id=:id", Map.of("id", visitId));
-    assertThat(row.get("title")).isEqualTo("Revision cardiologia");
-    assertThat(row.get("location").toString()).isEqualTo("Domicilio habitual");
-
     assertThat(
-            push(
-                    "updated",
-                    visit(
-                        visitId,
-                        elderly,
-                        ",\"visit_date\":\"2026-12-01\",\"start_time\":\"10:00\",\"end_time\":\"11:00\","
-                            + "\"title\":\"Revision actualizada\",\"professional_name\":\"Dra. Perez\","
-                            + "\"specialty\":\"Cardiologia\",\"modality\":\"EXTERNAL\","
-                            + "\"location\":\"Hospital General\",\"companion_type\":\"FAMILY\","
-                            + "\"preparation_notes\":\"Ayunas\""),
-                    pullTimestamp())
+            push("created", visit(visitId, elderly, caregiverId, "EXTERNAL"), pullTimestamp())
                 .statusCode())
         .isEqualTo(200);
-
-    token = jwt.generateToken(new UserPrincipal(users.findById(caregiverId).orElseThrow()));
-    var caregiverPull = post("/api/sync/pull", "{\"lastPulledAt\":null}");
-    List<Map<String, Object>> caregiverCreated =
-        JsonPath.read(caregiverPull.body(), "$.data.changes.care_visits.created");
-    assertThat(caregiverCreated)
-        .anySatisfy(
-            r -> {
-              assertThat(r.get("id")).isEqualTo(visitId.toString());
-              assertThat(r.get("end_time")).isEqualTo("11:00");
-              assertThat(r.get("modality")).isEqualTo("EXTERNAL");
-              assertThat(r.get("preparation_notes")).isEqualTo("Ayunas");
-            });
 
     token = jwt.generateToken(new UserPrincipal(users.findById(elderlyUserId).orElseThrow()));
     var elderlyPull = post("/api/sync/pull", "{\"lastPulledAt\":null}");
     List<Map<String, Object>> elderlyCreated =
-        JsonPath.read(elderlyPull.body(), "$.data.changes.care_visits.created");
+        JsonPath.read(elderlyPull.body(), "$.data.changes.visits.created");
     assertThat(elderlyCreated)
         .filteredOn(r -> visitId.toString().equals(r.get("id")))
         .singleElement()
         .satisfies(
             r -> {
-              assertThat(r.get("title")).isEqualTo("Revision actualizada");
+              assertThat(r.get("elderly_id")).isEqualTo(elderly.toString());
+              assertThat(r.get("title")).isEqualTo("Revisión Cardiología");
+              assertThat(r.get("professional")).isNull();
+              assertThat(r.get("visit_date")).isEqualTo("2026-12-15");
               assertThat(r.get("start_time")).isEqualTo("10:00");
-              assertThat(r.get("professional_name")).isEqualTo("Dra. Perez");
-              assertThat(r.get("specialty")).isEqualTo("Cardiologia");
+              assertThat(r).containsKeys("id", "created_at", "updated_at");
               assertThat(r).doesNotContainKey("end_time");
               assertThat(r).doesNotContainKey("modality");
               assertThat(r).doesNotContainKey("location");
-              assertThat(r).doesNotContainKey("companion_type");
-              assertThat(r).doesNotContainKey("preparation_notes");
+              assertThat(r).doesNotContainKey("attendee_id");
+              assertThat(r).doesNotContainKey("notes");
             });
 
     token = jwt.generateToken(new UserPrincipal(users.findById(coordinatorId).orElseThrow()));
@@ -144,48 +123,53 @@ class SyncCareVisitsIntegrationTest {
     String delete =
         "{\"lastPulledAt\":"
             + cursor
-            + ",\"changes\":{\"care_visits\":{\"deleted\":[\""
+            + ",\"changes\":{\"visits\":{\"deleted\":[\""
             + visitId
             + "\"]}}}";
     assertThat(post("/api/sync/push", delete).statusCode()).isEqualTo(200);
+
+    token = jwt.generateToken(new UserPrincipal(users.findById(elderlyUserId).orElseThrow()));
     var afterDelete = post("/api/sync/pull", "{\"lastPulledAt\":" + cursor + "}");
-    assertThat(
-            JsonPath.<List<String>>read(afterDelete.body(), "$.data.changes.care_visits.deleted"))
+    assertThat(JsonPath.<List<String>>read(afterDelete.body(), "$.data.changes.visits.deleted"))
         .contains(visitId.toString());
   }
 
   @Test
-  void caregiverAndElderlyWritesRejectedAndCircleIsolation() throws Exception {
+  void elderlyWriteRejectedAndOtherCircleIsolated() throws Exception {
     UUID visitId = UUID.randomUUID();
-    token = jwt.generateToken(new UserPrincipal(users.findById(caregiverId).orElseThrow()));
-    assertThat(push("created", visit(visitId, elderly, homeExtras()), pullTimestamp()).statusCode())
-        .isEqualTo(404);
-
     token = jwt.generateToken(new UserPrincipal(users.findById(elderlyUserId).orElseThrow()));
-    assertThat(push("created", visit(visitId, elderly, homeExtras()), pullTimestamp()).statusCode())
+    assertThat(
+            push("created", visit(visitId, elderly, caregiverId, "HOME"), pullTimestamp())
+                .statusCode())
         .isEqualTo(404);
 
     token = jwt.generateToken(new UserPrincipal(users.findById(coordinatorId).orElseThrow()));
     UUID ownVisit = UUID.randomUUID();
     UUID foreignVisit = UUID.randomUUID();
     assertThat(
-            push("created", visit(ownVisit, elderly, homeExtras()), pullTimestamp()).statusCode())
+            push("created", visit(ownVisit, elderly, caregiverId, "HOME"), pullTimestamp())
+                .statusCode())
         .isEqualTo(200);
     assertThat(
-            push("created", visit(foreignVisit, otherElderly, homeExtras()), pullTimestamp())
+            push(
+                    "created",
+                    visit(foreignVisit, otherElderly, otherOwnerId, "HOME"),
+                    pullTimestamp())
                 .statusCode())
         .isEqualTo(404);
 
     token = jwt.generateToken(new UserPrincipal(users.findById(otherOwnerId).orElseThrow()));
     assertThat(
-            push("created", visit(foreignVisit, otherElderly, homeExtras()), pullTimestamp())
+            push(
+                    "created",
+                    visit(foreignVisit, otherElderly, otherOwnerId, "HOME"),
+                    pullTimestamp())
                 .statusCode())
         .isEqualTo(200);
 
-    token = jwt.generateToken(new UserPrincipal(users.findById(caregiverId).orElseThrow()));
+    token = jwt.generateToken(new UserPrincipal(users.findById(elderlyUserId).orElseThrow()));
     var pull = post("/api/sync/pull", "{\"lastPulledAt\":null}");
-    List<Map<String, Object>> created =
-        JsonPath.read(pull.body(), "$.data.changes.care_visits.created");
+    List<Map<String, Object>> created = JsonPath.read(pull.body(), "$.data.changes.visits.created");
     assertThat(created).anySatisfy(r -> assertThat(r.get("id")).isEqualTo(ownVisit.toString()));
     assertThat(created).noneMatch(r -> foreignVisit.toString().equals(r.get("id")));
   }
@@ -195,8 +179,8 @@ class SyncCareVisitsIntegrationTest {
         users.save(
             User.builder()
                 .firstName("Visit")
-                .lastName("Test")
-                .email(UUID.randomUUID() + "@visit.test")
+                .lastName("Elderly")
+                .email(UUID.randomUUID() + "@visit.elderly.test")
                 .passwordHash("no-login")
                 .role(role)
                 .onboardingComplete(true)
@@ -208,20 +192,26 @@ class SyncCareVisitsIntegrationTest {
   private UUID elderly(User owner) {
     Elderly saved =
         elderlies.save(
-            Elderly.builder().firstName("Visit").lastName("Test").familyCoordinator(owner).build());
+            Elderly.builder()
+                .firstName("Visit")
+                .lastName("Elderly")
+                .familyCoordinator(owner)
+                .build());
     elderlyIds.add(saved.getId());
     return saved.getId();
   }
 
-  private static String homeExtras() {
-    return ",\"visit_date\":\"2026-11-25\",\"start_time\":\"09:00\",\"end_time\":\"10:00\","
-        + "\"title\":\"Revision cardiologia\",\"professional_name\":null,\"specialty\":null,"
-        + "\"modality\":\"HOME\",\"location\":\"Domicilio habitual\","
-        + "\"companion_type\":\"ON_DUTY_CAREGIVER\",\"preparation_notes\":null";
-  }
-
-  private String visit(UUID id, UUID elderlyId, String extras) {
-    return "{\"id\":\"" + id + "\",\"elderly_id\":\"" + elderlyId + "\"" + extras + "}";
+  private String visit(UUID id, UUID elderlyId, UUID attendee, String modality) {
+    return "{\"id\":\""
+        + id
+        + "\",\"elderly_id\":\""
+        + elderlyId
+        + "\",\"title\":\"Revisión Cardiología\",\"professional\":null,\"modality\":\""
+        + modality
+        + "\",\"visit_date\":\"2026-12-15\",\"start_time\":\"10:00\",\"end_time\":\"11:30\","
+        + "\"location\":\"Hospital Clínico, Planta 2\",\"attendee_id\":\""
+        + attendee
+        + "\",\"notes\":\"Llevar registro de tensiones\"}";
   }
 
   private HttpResponse<String> push(String operation, String records, long cursor)
@@ -230,7 +220,7 @@ class SyncCareVisitsIntegrationTest {
         "/api/sync/push",
         "{\"lastPulledAt\":"
             + cursor
-            + ",\"changes\":{\"care_visits\":{\""
+            + ",\"changes\":{\"visits\":{\""
             + operation
             + "\":["
             + records
