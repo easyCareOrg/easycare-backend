@@ -14,6 +14,7 @@ import com.oreodoble.easycare_backend.model.MedicationLog;
 import com.oreodoble.easycare_backend.model.Prescription;
 import com.oreodoble.easycare_backend.model.Routine;
 import com.oreodoble.easycare_backend.model.User;
+import com.oreodoble.easycare_backend.model.Visit;
 import com.oreodoble.easycare_backend.model.VitalSign;
 import com.oreodoble.easycare_backend.model.enums.AssignmentStatus;
 import com.oreodoble.easycare_backend.model.enums.AudioProcessingStatus;
@@ -27,6 +28,7 @@ import com.oreodoble.easycare_backend.model.enums.MembershipStatus;
 import com.oreodoble.easycare_backend.model.enums.Role;
 import com.oreodoble.easycare_backend.model.enums.RoutineRecurrence;
 import com.oreodoble.easycare_backend.model.enums.TaskStatus;
+import com.oreodoble.easycare_backend.model.enums.VisitModality;
 import com.oreodoble.easycare_backend.model.enums.VitalSignType;
 import com.oreodoble.easycare_backend.security.UserPrincipal;
 import com.oreodoble.easycare_backend.service.CareAlertService;
@@ -65,6 +67,7 @@ public class SyncService {
           "caregiver_assignments",
           "care_memberships",
           "care_shifts",
+          "visits",
           "medications",
           "prescriptions",
           "routines",
@@ -378,6 +381,14 @@ public class SyncService {
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
               """;
+          case "visits" ->
+              """
+              SELECT id, elderly_id, title, professional, modality, visit_date, start_time,
+                     end_time, location, attendee_id, notes, created_at, updated_at, deleted_at
+              FROM visits
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
           case "medications" ->
               """
               SELECT id, elderly_id, name, active_ingredient, format, created_at, updated_at,
@@ -562,6 +573,22 @@ public class SyncService {
               "week_days",
               "start_time",
               "end_time",
+              "notes",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "visits" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "title",
+              "professional",
+              "modality",
+              "visit_date",
+              "start_time",
+              "end_time",
+              "location",
+              "attendee_id",
               "notes",
               "created_at",
               "updated_at",
@@ -776,6 +803,18 @@ public class SyncService {
         record.put("end_time", CareShiftFields.formatHhMm(toLocalTime(row.get("end_time"))));
         record.put("notes", row.get("notes"));
       }
+      case "visits" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("title", row.get("title"));
+        record.put("professional", row.get("professional"));
+        record.put("modality", row.get("modality"));
+        record.put("visit_date", SyncTimestamps.toIsoDate(row.get("visit_date")));
+        record.put("start_time", CareShiftFields.formatHhMm(toLocalTime(row.get("start_time"))));
+        record.put("end_time", CareShiftFields.formatHhMm(toLocalTime(row.get("end_time"))));
+        record.put("location", row.get("location"));
+        record.put("attendee_id", SyncTimestamps.uuidToString(row.get("attendee_id")));
+        record.put("notes", row.get("notes"));
+      }
       case "medications" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
         record.put("name", row.get("name"));
@@ -971,6 +1010,7 @@ public class SyncService {
       case "caregiver_assignments" -> upsertAssignment(id, record);
       case "care_memberships" -> upsertCareMembership(id, record);
       case "care_shifts" -> upsertCareShift(id, record);
+      case "visits" -> upsertVisit(id, record);
       case "medications" -> upsertMedication(id, record);
       case "prescriptions" -> upsertPrescription(id, record);
       case "routines" -> upsertRoutine(id, record);
@@ -1231,6 +1271,36 @@ public class SyncService {
     shift.setDeletedAt(null);
     if (existing == null) {
       entityManager.persist(shift);
+    }
+  }
+
+  private void upsertVisit(UUID id, Map<String, Object> record) {
+    VisitFields.validate(record);
+
+    Visit existing = entityManager.find(Visit.class, id);
+    Visit visit = existing != null ? existing : new Visit();
+    if (existing == null) {
+      visit.setId(id);
+    }
+
+    VisitModality modality = VisitFields.parseModality(record.get("modality"));
+    visit.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    visit.setTitle(VisitFields.optionalTrimmed(record.get("title")));
+    visit.setProfessional(VisitFields.optionalTrimmed(record.get("professional")));
+    visit.setModality(modality);
+    visit.setVisitDate(CareShiftFields.requireDate(record.get("visit_date"), "visit_date"));
+    visit.setStartTime(CareShiftFields.requireTime(record.get("start_time"), "start_time"));
+    visit.setEndTime(CareShiftFields.requireTime(record.get("end_time"), "end_time"));
+    visit.setLocation(VisitFields.resolveLocation(modality, record.get("location")));
+    visit.setAttendee(
+        entityManager.getReference(
+            User.class, SyncTimestamps.parseUuid(record.get("attendee_id"))));
+    visit.setNotes(VisitFields.optionalTrimmed(record.get("notes")));
+    visit.setDeletedAt(null);
+    if (existing == null) {
+      entityManager.persist(visit);
     }
   }
 
