@@ -191,16 +191,16 @@ public class SyncPushGuard {
         }
       }
     }
+    // Every create/update re-checks the attendee (not only when it changes), so an edit can never
+    // keep a member who was deactivated or revoked, including in this same batch. Deletes skip it.
     if (table.equals("visits") && record != existing) {
       UUID attendeeId = uuid(record.get("attendee_id"));
-      boolean changed = existing == null || !attendeeId.equals(uuid(existing.get("attendee_id")));
-      if (changed
-          && !isActiveMemberOfElderly(
-              elderlyId,
-              attendeeId,
-              elderlies.getFirst().get("family_coordinator_id"),
-              pending,
-              deletedMembershipIds)) {
+      if (!isActiveMemberOfElderly(
+          elderlyId,
+          attendeeId,
+          elderlies.getFirst().get("family_coordinator_id"),
+          pending,
+          deletedMembershipIds)) {
         throw badRequest("La persona encargada debe ser un miembro activo del círculo.");
       }
     }
