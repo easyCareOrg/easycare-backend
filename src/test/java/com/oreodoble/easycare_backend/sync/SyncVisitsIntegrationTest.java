@@ -145,6 +145,80 @@ class SyncVisitsIntegrationTest {
     assertThat(row(visitId).get("deleted_at")).isNotNull();
   }
 
+  @Test
+  void editingKeepsNoInactiveAttendeeButDeleteStillWorks() throws Exception {
+    UUID visitId = UUID.randomUUID();
+    assertThat(
+            push("created", visit(visitId, "EXTERNAL", caregiverId), pullTimestamp()).statusCode())
+        .isEqualTo(200);
+
+    careMembershipService.upsertMembership(
+        elderly, caregiverId, MembershipStatus.INACTIVE, Set.of(Role.CAREGIVER));
+
+    // Only the title changes: the attendee is re-checked anyway.
+    String titleOnly =
+        visit(visitId, "EXTERNAL", caregiverId).replace("Revisión Cardiología", "Analítica");
+    assertThat(push("updated", titleOnly, pullTimestamp()).statusCode()).isEqualTo(400);
+    assertThat(row(visitId).get("title")).isEqualTo("Revisión Cardiología");
+
+    // Choosing an active attendee fixes it.
+    assertThat(
+            push("updated", visit(visitId, "EXTERNAL", coordinatorId), pullTimestamp())
+                .statusCode())
+        .isEqualTo(200);
+
+    // A visit whose attendee is no longer active can always be deleted.
+    UUID orphanId = UUID.randomUUID();
+    careMembershipService.upsertMembership(
+        elderly, caregiverId, MembershipStatus.ACTIVE, Set.of(Role.CAREGIVER));
+    assertThat(
+            push("created", visit(orphanId, "EXTERNAL", caregiverId), pullTimestamp()).statusCode())
+        .isEqualTo(200);
+    careMembershipService.upsertMembership(
+        elderly, caregiverId, MembershipStatus.INACTIVE, Set.of(Role.CAREGIVER));
+    String delete =
+        "{\"lastPulledAt\":"
+            + pullTimestamp()
+            + ",\"changes\":{\"visits\":{\"deleted\":[\""
+            + orphanId
+            + "\"]}}}";
+    assertThat(post("/api/sync/push", delete).statusCode()).isEqualTo(200);
+    assertThat(row(orphanId).get("deleted_at")).isNotNull();
+  }
+
+  @Test
+  void revokingAttendeeInSameBatchRejectsTheVisitUpdate() throws Exception {
+    UUID visitId = UUID.randomUUID();
+    assertThat(
+            push("created", visit(visitId, "EXTERNAL", caregiverId), pullTimestamp()).statusCode())
+        .isEqualTo(200);
+    UUID membershipId =
+        jdbc.queryForObject(
+            "SELECT id FROM care_memberships WHERE elderly_id=:elderly AND user_id=:user",
+            Map.of("elderly", elderly, "user", caregiverId),
+            UUID.class);
+    String titleOnly =
+        visit(visitId, "EXTERNAL", caregiverId).replace("Revisión Cardiología", "Analítica");
+    String body =
+        """
+        {"lastPulledAt":%d,"changes":{
+          "care_memberships":{"updated":[{"id":"%s","elderly_id":"%s","user_id":"%s",
+            "roles":"[\\"CAREGIVER\\"]","status":"REVOKED"}]},
+          "visits":{"updated":[%s]}
+        }}
+        """
+            .formatted(pullTimestamp(), membershipId, elderly, caregiverId, titleOnly);
+    assertThat(post("/api/sync/push", body).statusCode()).isEqualTo(400);
+    // The whole batch is rejected: neither the revocation nor the edit is applied.
+    assertThat(row(visitId).get("title")).isEqualTo("Revisión Cardiología");
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT status FROM care_memberships WHERE id=:id",
+                Map.of("id", membershipId),
+                String.class))
+        .isEqualTo("ACTIVE");
+  }
+
   private User user(Role role) {
     User user =
         users.save(
