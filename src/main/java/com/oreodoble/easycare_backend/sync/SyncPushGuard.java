@@ -1,11 +1,15 @@
 package com.oreodoble.easycare_backend.sync;
 
 import com.oreodoble.easycare_backend.model.CareMembership;
+import com.oreodoble.easycare_backend.model.enums.MedicationLogStatus;
 import com.oreodoble.easycare_backend.model.enums.MembershipStatus;
 import com.oreodoble.easycare_backend.model.enums.Role;
 import com.oreodoble.easycare_backend.security.UserPrincipal;
 import com.oreodoble.easycare_backend.sync.dto.PushRequest;
 import com.oreodoble.easycare_backend.sync.dto.TableChanges;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -45,16 +49,19 @@ public class SyncPushGuard {
   private static final Set<String> OWNER_ONLY =
       Set.of(
           "care_memberships", "care_shifts", "visits", "medications", "prescriptions", "routines");
+  private static final Set<String> ELDERLY_WRITABLE = Set.of("medication_logs");
   private final NamedParameterJdbcTemplate jdbc;
 
-  public void validate(UserPrincipal principal, PushRequest request) {
+  /**
+   * @return ids of medication_logs that are identical replays and must not be mutated on apply
+   */
+  public Set<String> validate(UserPrincipal principal, PushRequest request) {
     long dbNow = SyncClocks.currentEpochMillis(jdbc);
     if (request.getLastPulledAt() == null
         || request.getLastPulledAt() < 0
         || request.getLastPulledAt() > dbNow + 1000) {
       throw badRequest("lastPulledAt debe proceder de un pull válido.");
     }
-    // Serialize sync batches, including concurrent creations of the same client-generated UUID.
     jdbc.getJdbcTemplate().execute("SELECT pg_advisory_xact_lock(852)");
     Map<String, Map<String, Map<String, Object>>> pending = new HashMap<>();
     for (var entry : request.getChanges().entrySet()) {
@@ -79,6 +86,8 @@ public class SyncPushGuard {
       }
       pending.put(table, index);
     }
+    rejectDuplicateMedicationLogSlotsInBatch(pending);
+
     Set<String> deletedMembershipIds = new HashSet<>();
     TableChanges membershipChanges = request.getChanges().get("care_memberships");
     if (membershipChanges != null && membershipChanges.getDeleted() != null) {
@@ -87,12 +96,35 @@ public class SyncPushGuard {
       }
     }
 
+    boolean elderlyAccount = principal.getRole() == Role.ELDERLY;
     List<SyncConflictException.Conflict> conflicts = new ArrayList<>();
+    Set<String> noopMedicationLogIds = new HashSet<>();
     for (String table : pending.keySet().stream().sorted().toList()) {
       for (var entry :
           pending.get(table).entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
         Map<String, Object> existing = row(table, entry.getKey(), true);
-        authorize(principal, table, entry.getValue(), existing, pending, deletedMembershipIds);
+        authorize(
+            principal,
+            table,
+            entry.getValue(),
+            existing,
+            pending,
+            deletedMembershipIds,
+            false,
+            elderlyAccount);
+        if ("medication_logs".equals(table)) {
+          handleMedicationLogConflicts(
+              principal,
+              elderlyAccount,
+              entry.getKey(),
+              entry.getValue(),
+              existing,
+              pending,
+              request.getLastPulledAt(),
+              conflicts,
+              noopMedicationLogIds);
+          continue;
+        }
         conflict(table, entry.getKey(), existing, request.getLastPulledAt(), false, conflicts);
       }
       List<String> deleted = request.getChanges().get(table).getDeleted();
@@ -102,8 +134,16 @@ public class SyncPushGuard {
         if (pending.get(table).containsKey(id))
           throw badRequest("El mismo id se modifica y elimina.");
         Map<String, Object> existing = row(table, id, true);
-        if (existing == null) continue; // Idempotent retry of a delete.
-        authorize(principal, table, existing, existing, pending, deletedMembershipIds);
+        if (existing == null) continue;
+        authorize(
+            principal,
+            table,
+            existing,
+            existing,
+            pending,
+            deletedMembershipIds,
+            true,
+            elderlyAccount);
         conflict(table, id, existing, request.getLastPulledAt(), true, conflicts);
       }
     }
@@ -111,6 +151,159 @@ public class SyncPushGuard {
     validateCareMembershipCoordinatorInvariants(request, pending);
     validateCareShiftPayloads(pending);
     validateVisitPayloads(pending);
+    return Set.copyOf(noopMedicationLogIds);
+  }
+
+  private void rejectDuplicateMedicationLogSlotsInBatch(
+      Map<String, Map<String, Map<String, Object>>> pending) {
+    Map<String, Map<String, Object>> logs = pending.get("medication_logs");
+    if (logs == null || logs.isEmpty()) {
+      return;
+    }
+    Set<String> seen = new HashSet<>();
+    for (var entry : logs.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
+      Map<String, Object> record = entry.getValue();
+      UUID prescriptionId = uuid(record.get("prescription_id"));
+      LocalDateTime scheduled = SyncTimestamps.parseDateTimeMillis(record.get("scheduled_time"));
+      if (scheduled == null) {
+        throw badRequest("scheduled_time de toma no válido.");
+      }
+      String key = MedicationLogSyncSupport.slotKey(prescriptionId, scheduled);
+      if (!seen.add(key)) {
+        throw badRequest(
+            "El lote contiene dos confirmaciones distintas para la misma pauta y hora.");
+      }
+    }
+  }
+
+  private void handleMedicationLogConflicts(
+      UserPrincipal principal,
+      boolean elderlyAccount,
+      String localId,
+      Map<String, Object> record,
+      Map<String, Object> existingById,
+      Map<String, Map<String, Map<String, Object>>> pending,
+      long since,
+      List<SyncConflictException.Conflict> conflicts,
+      Set<String> noopMedicationLogIds) {
+    UUID prescriptionId = uuid(record.get("prescription_id"));
+    LocalDateTime scheduled = SyncTimestamps.parseDateTimeMillis(record.get("scheduled_time"));
+    Long scheduledEpoch = MedicationLogSyncSupport.epochMillis(record.get("scheduled_time"));
+    Long administeredEpoch = MedicationLogSyncSupport.epochMillis(record.get("administered_at"));
+
+    Map<String, Object> prescription =
+        resolvePrescription(prescriptionId, pending, /* allowDeleted */ true);
+
+    // 1) Existing by ID: never mutate. Identical replay → noop; same slot other content → 409;
+    //    different slot → reject.
+    if (existingById != null) {
+      if (existingById.get("deleted_at") != null) {
+        conflicts.add(new SyncConflictException.Conflict("medication_logs", localId, true));
+        return;
+      }
+      if (!MedicationLogSyncSupport.sameSlotKey(record, existingById)) {
+        throw badRequest("No se puede reutilizar un id de toma para otra pauta u hora.");
+      }
+      if (MedicationLogSyncSupport.isIdenticalReplay(record, existingById)) {
+        noopMedicationLogIds.add(localId);
+        return;
+      }
+      conflicts.add(doseAlreadyRecorded(localId, existingById, elderlyAccount));
+      return;
+    }
+
+    // 2) Existing by exact (prescription_id, scheduled_time) — including legacy different IDs.
+    Map<String, Object> bySlot = findMedicationLogByExactSlot(prescriptionId, scheduled);
+    if (bySlot != null) {
+      if (bySlot.get("deleted_at") != null) {
+        conflicts.add(new SyncConflictException.Conflict("medication_logs", localId, true));
+        return;
+      }
+      if (MedicationLogSyncSupport.isIdenticalReplay(record, bySlot)
+          && uuid(bySlot.get("id")).toString().equals(localId)) {
+        noopMedicationLogIds.add(localId);
+        return;
+      }
+      conflicts.add(doseAlreadyRecorded(localId, bySlot, elderlyAccount));
+      return;
+    }
+
+    // 3) New confirmation: elderly schedule check after canonical collision checks.
+    if (elderlyAccount) {
+      if (prescription == null || prescription.get("deleted_at") != null) {
+        conflicts.add(
+            new SyncConflictException.Conflict(
+                "medication_logs",
+                localId,
+                true,
+                null,
+                MedicationLogSyncSupport.REASON_DOSE_NO_LONGER_SCHEDULED));
+        return;
+      }
+      validateElderlyNewDoseShape(principal, record);
+      LocalTime intake = toLocalTime(prescription.get("intake_time"));
+      Integer frequency =
+          prescription.get("frequency_hours") == null
+              ? null
+              : ((Number) prescription.get("frequency_hours")).intValue();
+      LocalDate startDate = toLocalDate(prescription.get("start_date"));
+      LocalDate endDate = toLocalDate(prescription.get("end_date"));
+      boolean scheduledOk =
+          MedicationLogSyncSupport.isScheduledDose(
+              intake, frequency, startDate, endDate, scheduledEpoch);
+      boolean dayOk =
+          MedicationLogSyncSupport.confirmationDayMatchesSchedule(
+              scheduledEpoch, administeredEpoch);
+      if (!scheduledOk || !dayOk) {
+        conflicts.add(
+            new SyncConflictException.Conflict(
+                "medication_logs",
+                localId,
+                true,
+                null,
+                MedicationLogSyncSupport.REASON_DOSE_NO_LONGER_SCHEDULED));
+        return;
+      }
+    }
+
+    // Standard lastPulledAt conflict only when an existing row was somehow missed above.
+    if (existingById != null) {
+      conflict("medication_logs", localId, existingById, since, false, conflicts);
+    }
+  }
+
+  private SyncConflictException.Conflict doseAlreadyRecorded(
+      String localId, Map<String, Object> canonicalRow, boolean elderlyAccount) {
+    return new SyncConflictException.Conflict(
+        "medication_logs",
+        localId,
+        false,
+        MedicationLogSyncSupport.toPullRecord(canonicalRow, elderlyAccount),
+        MedicationLogSyncSupport.REASON_DOSE_ALREADY_RECORDED);
+  }
+
+  private void validateElderlyNewDoseShape(UserPrincipal principal, Map<String, Object> record) {
+    if (!principal.getId().equals(uuid(record.get("caregiver_id")))) {
+      throw notFound();
+    }
+    MedicationLogStatus status;
+    try {
+      status = MedicationLogSyncSupport.parseStatus(record.get("status"));
+    } catch (IllegalArgumentException ex) {
+      throw badRequest("Estado de toma no válido.");
+    }
+    if (status != MedicationLogStatus.ADMINISTERED) {
+      throw badRequest("El adulto mayor solo puede confirmar tomas ADMINISTERED.");
+    }
+    Object reason = record.get("exception_reason");
+    if (reason != null
+        && !reason.toString().isBlank()
+        && !"null".equalsIgnoreCase(reason.toString())) {
+      throw badRequest("La confirmación del adulto mayor no admite motivo de excepción.");
+    }
+    if (MedicationLogSyncSupport.epochMillis(record.get("administered_at")) == null) {
+      throw badRequest("administered_at es obligatorio para confirmar una toma.");
+    }
   }
 
   private void conflict(
@@ -135,12 +328,20 @@ public class SyncPushGuard {
       Map<String, Object> record,
       Map<String, Object> existing,
       Map<String, Map<String, Map<String, Object>>> pending,
-      Set<String> deletedMembershipIds) {
+      Set<String> deletedMembershipIds,
+      boolean deleting,
+      boolean elderlyAccount) {
     if (READ_ONLY.contains(table)) return;
+
+    if ("medication_logs".equals(table)) {
+      authorizeMedicationLog(principal, record, existing, pending, deleting, elderlyAccount);
+      return;
+    }
+
     UUID elderlyId = elderlyOf(table, record, pending);
     if (existing != null && !elderlyId.equals(elderlyOf(table, existing, Map.of()))) {
       if (table.equals("care_shifts")) {
-        throw badRequest("No se puede cambiar elderly_id de un turno.");
+        throw badRequest("No se puede cambiar elderly_id de este registro.");
       }
       if (table.equals("visits")) {
         throw badRequest("No se puede cambiar elderly_id de una visita.");
@@ -155,25 +356,22 @@ public class SyncPushGuard {
 
     Set<Role> actorRoles =
         activeRolesOf(
-            elderlyId, principal.getId(), elderlies.getFirst().get("family_coordinator_id"));
+            elderlyId,
+            principal.getId(),
+            elderlies.getFirst().get("family_coordinator_id"),
+            elderlyAccount);
     boolean isCoordinator = actorRoles.contains(Role.FAMILY_COORDINATOR);
     boolean isCaregiver = actorRoles.contains(Role.CAREGIVER);
 
-    if (!isCoordinator && (!isCaregiver || OWNER_ONLY.contains(table))) throw notFound();
+    if (elderlyAccount) {
+      throw notFound();
+    }
+    if (!isCoordinator && (!isCaregiver || OWNER_ONLY.contains(table))) {
+      throw notFound();
+    }
+
     if (table.equals("care_memberships") && record != existing) {
-      UUID memberUserId = uuid(record.get("user_id"));
-      if (existing != null && !memberUserId.equals(uuid(existing.get("user_id")))) {
-        throw badRequest("No se puede reasignar el usuario de una membresía.");
-      }
-      Map<String, Object> targetUser = row("users", memberUserId.toString(), false);
-      if (targetUser == null || targetUser.get("deleted_at") != null) {
-        throw badRequest("Usuario de membresía no válido.");
-      }
-      MembershipStatus status = parseMembershipStatus(record.get("status"));
-      Set<Role> parsedRoles = CareMembership.parseRoles(Objects.toString(record.get("roles"), ""));
-      if (status == MembershipStatus.ACTIVE && parsedRoles.isEmpty()) {
-        throw badRequest("Una membresía activa debe incluir al menos un rol válido.");
-      }
+      authorizeCareMembershipMutation(record, existing);
     }
     if (table.equals("care_shifts") && record != existing) {
       UUID targetCaregiverId = uuid(record.get("caregiver_id"));
@@ -207,7 +405,8 @@ public class SyncPushGuard {
     if (record.get("caregiver_id") != null && !table.equals("care_shifts")) {
       UUID actor = uuid(record.get("caregiver_id"));
       if (!actor.equals(principal.getId())
-          && activeRolesOf(elderlyId, actor, elderlies.getFirst().get("family_coordinator_id"))
+          && activeRolesOf(
+                  elderlyId, actor, elderlies.getFirst().get("family_coordinator_id"), false)
               .isEmpty()) {
         throw notFound();
       }
@@ -224,13 +423,122 @@ public class SyncPushGuard {
     relation(record, "routine_id", "routines", elderlyId, pending);
   }
 
+  /**
+   * Authorize medication_logs by ficha + ability to record. Never requires matching the existing
+   * row's caregiver_id (first-writer wins is enforced later as 409/noop).
+   */
+  private void authorizeMedicationLog(
+      UserPrincipal principal,
+      Map<String, Object> record,
+      Map<String, Object> existing,
+      Map<String, Map<String, Map<String, Object>>> pending,
+      boolean deleting,
+      boolean elderlyAccount) {
+    if (deleting && elderlyAccount) {
+      throw notFound();
+    }
+    Map<String, Object> prescription =
+        resolvePrescription(uuid(record.get("prescription_id")), pending, /* allowDeleted */ true);
+    if (prescription == null) {
+      throw notFound();
+    }
+    UUID elderlyId = uuid(prescription.get("elderly_id"));
+    var elderlies =
+        jdbc.queryForList(
+            "SELECT family_coordinator_id FROM elderlies WHERE id=:id AND deleted_at IS NULL FOR UPDATE",
+            Map.of("id", elderlyId));
+    if (elderlies.isEmpty()) throw notFound();
+
+    Set<Role> actorRoles =
+        activeRolesOf(
+            elderlyId,
+            principal.getId(),
+            elderlies.getFirst().get("family_coordinator_id"),
+            elderlyAccount);
+    boolean isCoordinator = actorRoles.contains(Role.FAMILY_COORDINATOR);
+    boolean isCaregiver = actorRoles.contains(Role.CAREGIVER);
+    boolean isElderlyMember = actorRoles.contains(Role.ELDERLY);
+
+    if (elderlyAccount) {
+      if (!isElderlyMember) {
+        throw notFound();
+      }
+      if (!ELDERLY_WRITABLE.contains("medication_logs")) {
+        throw notFound();
+      }
+    } else if (!isCoordinator && !isCaregiver) {
+      throw notFound();
+    }
+
+    if (existing != null && !MedicationLogSyncSupport.sameSlotKey(record, existing)) {
+      Map<String, Object> existingRx =
+          resolvePrescription(
+              uuid(existing.get("prescription_id")), Map.of(), /* allowDeleted */ true);
+      if (existingRx == null || !elderlyId.equals(uuid(existingRx.get("elderly_id")))) {
+        throw notFound();
+      }
+    }
+
+    if (existing == null) {
+      UUID actor = uuid(record.get("caregiver_id"));
+      if (elderlyAccount && !actor.equals(principal.getId())) {
+        throw notFound();
+      }
+      if (!elderlyAccount
+          && !actor.equals(principal.getId())
+          && activeRolesOf(
+                  elderlyId, actor, elderlies.getFirst().get("family_coordinator_id"), false)
+              .isEmpty()) {
+        throw notFound();
+      }
+    }
+  }
+
+  private void authorizeCareMembershipMutation(
+      Map<String, Object> record, Map<String, Object> existing) {
+    UUID memberUserId = uuid(record.get("user_id"));
+    if (existing != null && !memberUserId.equals(uuid(existing.get("user_id")))) {
+      throw badRequest("No se puede reasignar el usuario de una membresía.");
+    }
+    Map<String, Object> targetUser = row("users", memberUserId.toString(), false);
+    if (targetUser == null || targetUser.get("deleted_at") != null) {
+      throw badRequest("Usuario de membresía no válido.");
+    }
+    MembershipStatus status = parseMembershipStatus(record.get("status"));
+    Set<Role> parsedRoles = CareMembership.parseRoles(Objects.toString(record.get("roles"), ""));
+    Set<Role> existingRoles =
+        existing == null
+            ? EnumSet.noneOf(Role.class)
+            : CareMembership.parseRoles(Objects.toString(existing.get("roles"), ""));
+    boolean existingElderly = existingRoles.contains(Role.ELDERLY);
+    boolean incomingElderly = parsedRoles.contains(Role.ELDERLY);
+
+    if (incomingElderly && !existingElderly) {
+      throw badRequest("El rol ELDERLY solo se concede por invitación, no por sync.");
+    }
+    if (existingElderly) {
+      if (!incomingElderly || parsedRoles.size() != 1) {
+        throw badRequest("No se puede cambiar el rol de una membresía de adulto mayor por sync.");
+      }
+      MembershipStatus existingStatus = parseMembershipStatus(existing.get("status"));
+      if (status == MembershipStatus.ACTIVE
+          && existingStatus != MembershipStatus.ACTIVE
+          && existing.get("deleted_at") == null) {
+        throw badRequest("No se puede reactivar una membresía de adulto mayor por sync.");
+      }
+      // Coordinator may revoke (REVOKED) while keeping ELDERLY in roles.
+    } else if (status == MembershipStatus.ACTIVE && parsedRoles.isEmpty()) {
+      throw badRequest("Una membresía activa debe incluir al menos un rol válido.");
+    }
+  }
+
   private UUID elderlyOf(
       String table,
       Map<String, Object> record,
       Map<String, Map<String, Map<String, Object>>> pending) {
     if (table.equals("medication_logs")) {
       Map<String, Object> prescription =
-          referenced("prescriptions", record.get("prescription_id"), pending);
+          resolvePrescription(uuid(record.get("prescription_id")), pending, false);
       return uuid(prescription.get("elderly_id"));
     }
     return uuid(record.get("elderly_id"));
@@ -257,7 +565,30 @@ public class SyncPushGuard {
     return record;
   }
 
-  private Set<Role> activeRolesOf(UUID elderlyId, UUID userId, Object legacyCoordinatorId) {
+  private Map<String, Object> resolvePrescription(
+      UUID prescriptionId,
+      Map<String, Map<String, Map<String, Object>>> pending,
+      boolean allowDeleted) {
+    String key = prescriptionId.toString();
+    var pendingRow = pending.getOrDefault("prescriptions", Map.of()).get(key);
+    if (pendingRow != null) {
+      return pendingRow;
+    }
+    var rows =
+        jdbc.queryForList(
+            "SELECT * FROM prescriptions WHERE id=:id FOR UPDATE", Map.of("id", prescriptionId));
+    if (rows.isEmpty()) {
+      return null;
+    }
+    Map<String, Object> row = rows.getFirst();
+    if (!allowDeleted && row.get("deleted_at") != null) {
+      return null;
+    }
+    return row;
+  }
+
+  private Set<Role> activeRolesOf(
+      UUID elderlyId, UUID userId, Object legacyCoordinatorId, boolean elderlyAccount) {
     var membershipRows =
         jdbc.queryForList(
             "SELECT roles, status, deleted_at FROM care_memberships WHERE elderly_id=:elderly AND user_id=:actor",
@@ -274,7 +605,11 @@ public class SyncPushGuard {
       return activeRoles;
     }
 
-    // Fallback de transición para registros legacy insertados vía SQL crudo sin membresía aún
+    if (elderlyAccount) {
+      // No legacy operational fallback for elderly accounts.
+      return EnumSet.noneOf(Role.class);
+    }
+
     Set<Role> legacyRoles = EnumSet.noneOf(Role.class);
     if (legacyCoordinatorId != null && userId.equals(uuid(legacyCoordinatorId))) {
       legacyRoles.add(Role.FAMILY_COORDINATOR);
@@ -288,6 +623,22 @@ public class SyncPushGuard {
       legacyRoles.add(Role.CAREGIVER);
     }
     return legacyRoles;
+  }
+
+  private Map<String, Object> findMedicationLogByExactSlot(
+      UUID prescriptionId, LocalDateTime scheduled) {
+    if (scheduled == null) {
+      return null;
+    }
+    var exact =
+        jdbc.queryForList(
+            """
+            SELECT * FROM medication_logs
+            WHERE prescription_id = :prescriptionId AND scheduled_time = :scheduled
+            FOR UPDATE
+            """,
+            Map.of("prescriptionId", prescriptionId, "scheduled", scheduled));
+    return exact.isEmpty() ? null : exact.getFirst();
   }
 
   private Map<String, Object> row(String table, String id, boolean lock) {
@@ -321,6 +672,36 @@ public class SyncPushGuard {
     } catch (IllegalArgumentException ex) {
       throw badRequest("Estado de membresía no válido.");
     }
+  }
+
+  private LocalTime toLocalTime(Object value) {
+    if (value == null) {
+      return null;
+    }
+    if (value instanceof LocalTime localTime) {
+      return localTime;
+    }
+    if (value instanceof java.sql.Time time) {
+      return time.toLocalTime();
+    }
+    return LocalTime.parse(value.toString());
+  }
+
+  private LocalDate toLocalDate(Object value) {
+    if (value == null) {
+      return null;
+    }
+    if (value instanceof LocalDate localDate) {
+      return localDate;
+    }
+    if (value instanceof java.sql.Date date) {
+      return date.toLocalDate();
+    }
+    String text = value.toString();
+    if (text.isBlank() || "null".equalsIgnoreCase(text)) {
+      return null;
+    }
+    return LocalDate.parse(text);
   }
 
   private record EffectiveMembership(
@@ -363,7 +744,7 @@ public class SyncPushGuard {
           && batchMembership.status() == MembershipStatus.ACTIVE
           && !batchMembership.roles().isEmpty();
     }
-    return !activeRolesOf(elderlyId, userId, legacyCoordinatorId).isEmpty();
+    return !activeRolesOf(elderlyId, userId, legacyCoordinatorId, false).isEmpty();
   }
 
   /**
@@ -384,7 +765,7 @@ public class SyncPushGuard {
           && batchMembership.roles().contains(Role.CAREGIVER);
     }
 
-    Set<Role> roles = activeRolesOf(elderlyId, caregiverId, legacyCoordinatorId);
+    Set<Role> roles = activeRolesOf(elderlyId, caregiverId, legacyCoordinatorId, false);
     return roles.contains(Role.CAREGIVER);
   }
 
@@ -422,7 +803,6 @@ public class SyncPushGuard {
           parseMembershipStatus(existingMembership.get("status")),
           true);
     }
-    // No membership mutation in this batch for this user: fall through to activeRolesOf.
     return null;
   }
 

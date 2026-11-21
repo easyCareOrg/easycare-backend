@@ -51,7 +51,7 @@ public class CareMembershipService {
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void upsertMembership(
       UUID elderlyId, UUID userId, Collection<Role> rolesToAssign, MembershipStatus status) {
-    upsertMembership(elderlyId, userId, status, rolesToAssign);
+    upsertMembershipInternal(elderlyId, userId, status, rolesToAssign);
   }
 
   /**
@@ -62,8 +62,31 @@ public class CareMembershipService {
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void upsertMembership(
       UUID elderlyId, UUID userId, MembershipStatus status, Collection<Role> rolesToAssign) {
+    upsertMembershipInternal(elderlyId, userId, status, rolesToAssign);
+  }
+
+  /**
+   * Same as {@link #upsertMembership(UUID, UUID, MembershipStatus, Collection)} but joins the
+   * caller's transaction so invitation exclusivity locks remain effective.
+   */
+  @Transactional(propagation = Propagation.REQUIRED)
+  public void upsertMembershipInCurrentTransaction(
+      UUID elderlyId, UUID userId, MembershipStatus status, Collection<Role> rolesToAssign) {
+    upsertMembershipInternal(elderlyId, userId, status, rolesToAssign);
+  }
+
+  private void upsertMembershipInternal(
+      UUID elderlyId, UUID userId, MembershipStatus status, Collection<Role> rolesToAssign) {
     if (elderlyId == null || userId == null || rolesToAssign == null || rolesToAssign.isEmpty()) {
       return;
+    }
+
+    Set<Role> requested = EnumSet.copyOf(rolesToAssign);
+    boolean elderlyRole = requested.contains(Role.ELDERLY);
+    if (elderlyRole && requested.size() != 1) {
+      throw new org.springframework.web.server.ResponseStatusException(
+          org.springframework.http.HttpStatus.BAD_REQUEST,
+          "El rol ELDERLY no se puede combinar con roles operativos");
     }
 
     ExistingMembershipRow existing = findExistingByJdbc(elderlyId, userId);
@@ -76,10 +99,18 @@ public class CareMembershipService {
       membershipId = existing.id();
       if (existing.deletedAt() == null) {
         Set<Role> existingRoles = CareMembership.parseRoles(existing.roles());
-        finalRoles.addAll(existingRoles);
-        if ("ACTIVE".equals(existing.status()) && existingRoles.contains(Role.FAMILY_COORDINATOR)) {
-          finalStatus = MembershipStatus.ACTIVE;
+        if (elderlyRole || existingRoles.contains(Role.ELDERLY)) {
+          // ELDERLY is exclusive: never merge with coordinator/caregiver roles.
+          finalRoles = EnumSet.of(Role.ELDERLY);
+        } else {
+          finalRoles.addAll(existingRoles);
+          if ("ACTIVE".equals(existing.status())
+              && existingRoles.contains(Role.FAMILY_COORDINATOR)) {
+            finalStatus = MembershipStatus.ACTIVE;
+          }
         }
+      } else if (elderlyRole) {
+        finalRoles = EnumSet.of(Role.ELDERLY);
       }
     }
 
