@@ -1,6 +1,7 @@
 package com.oreodoble.easycare_backend.sync;
 
 import com.oreodoble.easycare_backend.model.CareMembership;
+import com.oreodoble.easycare_backend.model.CareShift;
 import com.oreodoble.easycare_backend.model.CaregiverAssignment;
 import com.oreodoble.easycare_backend.model.DailyTask;
 import com.oreodoble.easycare_backend.model.Elderly;
@@ -15,10 +16,12 @@ import com.oreodoble.easycare_backend.model.MedicationLog;
 import com.oreodoble.easycare_backend.model.Prescription;
 import com.oreodoble.easycare_backend.model.Routine;
 import com.oreodoble.easycare_backend.model.User;
+import com.oreodoble.easycare_backend.model.Visit;
 import com.oreodoble.easycare_backend.model.VitalSign;
 import com.oreodoble.easycare_backend.model.enums.AssignmentStatus;
 import com.oreodoble.easycare_backend.model.enums.AudioProcessingStatus;
 import com.oreodoble.easycare_backend.model.enums.AudioUrlType;
+import com.oreodoble.easycare_backend.model.enums.CareShiftAssignmentType;
 import com.oreodoble.easycare_backend.model.enums.IncidentSeverity;
 import com.oreodoble.easycare_backend.model.enums.IncidentType;
 import com.oreodoble.easycare_backend.model.enums.MedicationFormat;
@@ -27,6 +30,7 @@ import com.oreodoble.easycare_backend.model.enums.MembershipStatus;
 import com.oreodoble.easycare_backend.model.enums.Role;
 import com.oreodoble.easycare_backend.model.enums.RoutineRecurrence;
 import com.oreodoble.easycare_backend.model.enums.TaskStatus;
+import com.oreodoble.easycare_backend.model.enums.VisitModality;
 import com.oreodoble.easycare_backend.model.enums.VitalSignType;
 import com.oreodoble.easycare_backend.security.UserPrincipal;
 import com.oreodoble.easycare_backend.service.CareAlertService;
@@ -40,13 +44,13 @@ import com.oreodoble.easycare_backend.sync.dto.TableChanges;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -67,6 +71,8 @@ public class SyncService {
           "elderlies",
           "caregiver_assignments",
           "care_memberships",
+          "care_shifts",
+          "visits",
           "medications",
           "prescriptions",
           "routines",
@@ -81,6 +87,18 @@ public class SyncService {
           "family_messages",
           "family_message_reads");
 
+  private static final Set<String> ELDERLY_PULL_TABLES =
+      Set.of(
+          "users",
+          "elderlies",
+          "care_memberships",
+          "medications",
+          "prescriptions",
+          "routines",
+          "daily_tasks",
+          "medication_logs",
+          "visits");
+
   /** Placeholder stored instead of device {@code file://} paths during metadata sync. */
   private static final String LOCAL_AUDIO_PLACEHOLDER = "pending://local";
 
@@ -94,9 +112,11 @@ public class SyncService {
 
   @Transactional(readOnly = true)
   public PullResponse pull(UserPrincipal principal, Long lastPulledAt) {
-    long now = LocalDateTime.now(ZoneOffset.UTC).toInstant(ZoneOffset.UTC).toEpochMilli();
+    // Cursor must come from DB clock: updated_at/deleted_at are DB timestamps, and the JVM
+    // host can skew against a Dockerized Postgres enough to hide conflicts and tombstones.
+    long now = SyncClocks.currentEpochMillis(jdbc);
     LocalDateTime since = SyncTimestamps.fromEpochMillis(lastPulledAt);
-    SyncScope scope = resolveScope(principal.getId(), since);
+    SyncScope scope = resolveScope(principal, since);
 
     Map<String, TableChanges> changes = new LinkedHashMap<>();
     for (String table : TABLE_ORDER) {
@@ -112,7 +132,7 @@ public class SyncService {
       return;
     }
 
-    pushGuard.validate(principal, request);
+    Set<String> noopMedicationLogs = pushGuard.validate(principal, request);
 
     for (String table : TABLE_ORDER) {
       TableChanges tableChanges = request.getChanges().get(table);
@@ -120,51 +140,81 @@ public class SyncService {
         continue;
       }
 
-      applyCreatesAndUpdates(table, tableChanges.getCreated());
-      applyCreatesAndUpdates(table, tableChanges.getUpdated());
+      applyCreatesAndUpdates(table, tableChanges.getCreated(), noopMedicationLogs);
+      applyCreatesAndUpdates(table, tableChanges.getUpdated(), noopMedicationLogs);
       applyDeletes(table, tableChanges.getDeleted());
     }
   }
 
-  private SyncScope resolveScope(UUID userId, LocalDateTime since) {
+  private SyncScope resolveScope(UserPrincipal principal, LocalDateTime since) {
+    UUID userId = principal.getId();
     Set<UUID> elderlyIds = new HashSet<>();
     Set<UUID> userIds = new HashSet<>();
     Set<UUID> revokedElderlyIds = new HashSet<>();
     userIds.add(userId);
 
-    @SuppressWarnings("unchecked")
-    List<Object> membershipElderlyIds =
-        entityManager
-            .createNativeQuery(
-                """
-                SELECT elderly_id FROM care_memberships
-                WHERE user_id = :userId
-                  AND status = 'ACTIVE'
-                  AND deleted_at IS NULL
-                UNION
-                SELECT ca.elderly_id FROM caregiver_assignments ca
-                WHERE ca.caregiver_id = :userId
-                  AND ca.status = 'ACTIVE'
-                  AND ca.deleted_at IS NULL
-                  AND NOT EXISTS (
-                    SELECT 1 FROM care_memberships cm
-                    WHERE cm.elderly_id = ca.elderly_id AND cm.user_id = ca.caregiver_id
-                  )
-                UNION
-                SELECT e.id FROM elderlies e
-                WHERE e.family_coordinator_id = :userId
-                  AND e.deleted_at IS NULL
-                  AND NOT EXISTS (
-                    SELECT 1 FROM care_memberships cm
-                    WHERE cm.elderly_id = e.id AND cm.user_id = e.family_coordinator_id
-                  )
-                """)
-            .setParameter("userId", userId)
-            .getResultList();
+    // Account role drives the restricted elderly sync profile even after membership revocation.
+    boolean elderlyProfile = principal.getRole() == Role.ELDERLY;
+    if (elderlyProfile) {
+      @SuppressWarnings("unchecked")
+      List<Object> elderlyMembershipIds =
+          entityManager
+              .createNativeQuery(
+                  """
+                  SELECT elderly_id FROM care_memberships
+                  WHERE user_id = :userId
+                    AND status = 'ACTIVE'
+                    AND deleted_at IS NULL
+                    AND roles LIKE '%ELDERLY%'
+                  """)
+              .setParameter("userId", userId)
+              .getResultList();
+      if (elderlyMembershipIds.size() > 1) {
+        throw new org.springframework.web.server.ResponseStatusException(
+            org.springframework.http.HttpStatus.CONFLICT,
+            "Cuenta de adulto mayor con más de una ficha activa");
+      }
+      for (Object id : elderlyMembershipIds) {
+        if (id != null) {
+          elderlyIds.add(SyncTimestamps.parseUuid(id));
+        }
+      }
+    } else {
+      @SuppressWarnings("unchecked")
+      List<Object> membershipElderlyIds =
+          entityManager
+              .createNativeQuery(
+                  """
+                  SELECT elderly_id FROM care_memberships
+                  WHERE user_id = :userId
+                    AND status = 'ACTIVE'
+                    AND deleted_at IS NULL
+                    AND roles NOT LIKE '%ELDERLY%'
+                  UNION
+                  SELECT ca.elderly_id FROM caregiver_assignments ca
+                  WHERE ca.caregiver_id = :userId
+                    AND ca.status = 'ACTIVE'
+                    AND ca.deleted_at IS NULL
+                    AND NOT EXISTS (
+                      SELECT 1 FROM care_memberships cm
+                      WHERE cm.elderly_id = ca.elderly_id AND cm.user_id = ca.caregiver_id
+                    )
+                  UNION
+                  SELECT e.id FROM elderlies e
+                  WHERE e.family_coordinator_id = :userId
+                    AND e.deleted_at IS NULL
+                    AND NOT EXISTS (
+                      SELECT 1 FROM care_memberships cm
+                      WHERE cm.elderly_id = e.id AND cm.user_id = e.family_coordinator_id
+                    )
+                  """)
+              .setParameter("userId", userId)
+              .getResultList();
 
-    for (Object id : membershipElderlyIds) {
-      if (id != null) {
-        elderlyIds.add(SyncTimestamps.parseUuid(id));
+      for (Object id : membershipElderlyIds) {
+        if (id != null) {
+          elderlyIds.add(SyncTimestamps.parseUuid(id));
+        }
       }
     }
 
@@ -173,28 +223,49 @@ public class SyncService {
 
     if (since != null) {
       var sinceParams = new MapSqlParameterSource("userId", userId).addValue("since", since);
-      List<UUID> revoked =
-          jdbc.query(
+      String revokedSql =
+          elderlyProfile
+              ? """
+              SELECT DISTINCT elderly_id FROM care_memberships
+              WHERE user_id = :userId
+                AND roles LIKE '%ELDERLY%'
+                AND (status <> 'ACTIVE' OR deleted_at IS NOT NULL)
+                AND (updated_at > CAST(:since AS timestamp) OR deleted_at > CAST(:since AS timestamp))
               """
+              : """
               SELECT DISTINCT elderly_id FROM care_memberships
               WHERE user_id = :userId
                 AND (status <> 'ACTIVE' OR deleted_at IS NOT NULL)
                 AND (updated_at > CAST(:since AS timestamp) OR deleted_at > CAST(:since AS timestamp))
-              """,
+              """;
+      List<UUID> revoked =
+          jdbc.query(
+              revokedSql,
               sinceParams,
               (rs, rowNum) -> SyncTimestamps.parseUuid(rs.getObject("elderly_id")));
       revokedElderlyIds.addAll(revoked);
       revokedElderlyIds.removeAll(elderlyIds);
 
-      List<UUID> newlyActivated =
-          jdbc.query(
+      String activatedSql =
+          elderlyProfile
+              ? """
+              SELECT DISTINCT elderly_id FROM care_memberships
+              WHERE user_id = :userId
+                AND status = 'ACTIVE'
+                AND deleted_at IS NULL
+                AND roles LIKE '%ELDERLY%'
+                AND updated_at > CAST(:since AS timestamp)
               """
+              : """
               SELECT DISTINCT elderly_id FROM care_memberships
               WHERE user_id = :userId
                 AND status = 'ACTIVE'
                 AND deleted_at IS NULL
                 AND updated_at > CAST(:since AS timestamp)
-              """,
+              """;
+      List<UUID> newlyActivated =
+          jdbc.query(
+              activatedSql,
               sinceParams,
               (rs, rowNum) -> SyncTimestamps.parseUuid(rs.getObject("elderly_id")));
       fullSyncElderlyIds.addAll(newlyActivated);
@@ -204,7 +275,7 @@ public class SyncService {
       // puede ser más antigua que el cursor (p. ej. un usuario ya onboarded que acepta una
       // invitación como FAMILY_COORDINATOR), así que se fuerza su envío para que la ficha de
       // emergencia disponga de su nombre y teléfono.
-      if (!elderlyIds.isEmpty()) {
+      if (!elderlyProfile && !elderlyIds.isEmpty()) {
         fullSyncUserIds.addAll(
             jdbc.query(
                 """
@@ -219,15 +290,31 @@ public class SyncService {
       }
     }
 
-    if (!elderlyIds.isEmpty()) {
-      userIds.addAll(resolveRelatedUsers(elderlyIds));
-    }
-    if (!fullSyncElderlyIds.isEmpty()) {
-      fullSyncUserIds.addAll(resolveRelatedUsers(fullSyncElderlyIds));
+    if (elderlyProfile) {
+      // Adulto mayor: solo su propio usuario; sin otros miembros del círculo.
+      userIds.clear();
+      userIds.add(userId);
+      fullSyncUserIds.clear();
+      if (!fullSyncElderlyIds.isEmpty()) {
+        fullSyncUserIds.add(userId);
+      }
+    } else {
+      if (!elderlyIds.isEmpty()) {
+        userIds.addAll(resolveRelatedUsers(elderlyIds));
+      }
+      if (!fullSyncElderlyIds.isEmpty()) {
+        fullSyncUserIds.addAll(resolveRelatedUsers(fullSyncElderlyIds));
+      }
     }
 
     return new SyncScope(
-        elderlyIds, userIds, revokedElderlyIds, fullSyncElderlyIds, fullSyncUserIds);
+        elderlyIds,
+        userIds,
+        revokedElderlyIds,
+        fullSyncElderlyIds,
+        fullSyncUserIds,
+        elderlyProfile,
+        userId);
   }
 
   @SuppressWarnings("unchecked")
@@ -262,6 +349,10 @@ public class SyncService {
   }
 
   private TableChanges pullTable(String table, LocalDateTime since, SyncScope scope) {
+    if (scope.elderlyProfile() && !ELDERLY_PULL_TABLES.contains(table)) {
+      return TableChanges.empty();
+    }
+
     List<Map<String, Object>> rows = fetchRows(table, since, scope);
     TableChanges changes = TableChanges.empty();
     Set<String> deletedSet = new LinkedHashSet<>();
@@ -279,7 +370,7 @@ public class SyncService {
         continue;
       }
 
-      Map<String, Object> record = toWatermelonRecord(table, row);
+      Map<String, Object> record = toWatermelonRecord(table, row, scope);
       Long createdAt = SyncTimestamps.toEpochMillisOrNull(row.get("created_at"));
       boolean isCreate =
           since == null || createdAt == null || createdAt > SyncTimestamps.toEpochMillis(since);
@@ -299,27 +390,34 @@ public class SyncService {
     if (needsCircleSnapshot) {
       SyncScope snapshotScope =
           new SyncScope(
-              scope.fullSyncElderlyIds(), scope.fullSyncUserIds(), Set.of(), Set.of(), Set.of());
+              scope.fullSyncElderlyIds(),
+              scope.fullSyncUserIds(),
+              Set.of(),
+              Set.of(),
+              Set.of(),
+              scope.elderlyProfile(),
+              scope.selfUserId());
       for (Map<String, Object> snapshotRow : fetchRows(table, null, snapshotScope)) {
         if (snapshotRow.get("deleted_at") != null) {
           continue;
         }
         String id = SyncTimestamps.uuidToString(snapshotRow.get("id"));
         if (seenIds.add(id)) {
-          changes.getCreated().add(toWatermelonRecord(table, snapshotRow));
+          changes.getCreated().add(toWatermelonRecord(table, snapshotRow, snapshotScope));
         }
       }
     }
 
     if (since != null && !scope.revokedElderlyIds().isEmpty()) {
-      deletedSet.addAll(fetchRevokedIds(table, scope.revokedElderlyIds()));
+      deletedSet.addAll(fetchRevokedIds(table, scope));
     }
 
     changes.getDeleted().addAll(deletedSet);
     return changes;
   }
 
-  private List<String> fetchRevokedIds(String table, Set<UUID> revokedElderlyIds) {
+  private List<String> fetchRevokedIds(String table, SyncScope scope) {
+    Set<UUID> revokedElderlyIds = scope.revokedElderlyIds();
     if (revokedElderlyIds.isEmpty() || "users".equals(table)) {
       return List.of();
     }
@@ -332,9 +430,19 @@ public class SyncService {
               INNER JOIN prescriptions p ON p.id = ml.prescription_id
               WHERE p.elderly_id IN (:revokedIds)
               """;
+          case "care_memberships" ->
+              scope.elderlyProfile()
+                  ? """
+              SELECT id FROM care_memberships
+              WHERE elderly_id IN (:revokedIds) AND user_id = :selfUserId
+              """
+                  : "SELECT id FROM care_memberships WHERE elderly_id IN (:revokedIds)";
           default -> "SELECT id FROM " + table + " WHERE elderly_id IN (:revokedIds)";
         };
     var params = new MapSqlParameterSource("revokedIds", revokedElderlyIds);
+    if (scope.elderlyProfile() && "care_memberships".equals(table)) {
+      params.addValue("selfUserId", scope.selfUserId());
+    }
     return jdbc.query(sql, params, (rs, rowNum) -> SyncTimestamps.uuidToString(rs.getObject("id")));
   }
 
@@ -367,9 +475,33 @@ public class SyncService {
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
               """;
           case "care_memberships" ->
-              """
+              scope.elderlyProfile()
+                  ? """
               SELECT id, elderly_id, user_id, roles, status, created_at, updated_at, deleted_at
               FROM care_memberships
+              WHERE elderly_id IN (:elderlyIds)
+                AND user_id = :selfUserId
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """
+                  : """
+              SELECT id, elderly_id, user_id, roles, status, created_at, updated_at, deleted_at
+              FROM care_memberships
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "care_shifts" ->
+              """
+              SELECT id, elderly_id, caregiver_id, assignment_type, start_date, end_date, week_days,
+                     start_time, end_time, notes, created_at, updated_at, deleted_at
+              FROM care_shifts
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "visits" ->
+              """
+              SELECT id, elderly_id, title, professional, modality, visit_date, start_time,
+                     end_time, location, attendee_id, notes, created_at, updated_at, deleted_at
+              FROM visits
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
               """;
@@ -521,6 +653,9 @@ public class SyncService {
     if ("family_messages".equals(table)) {
       parameters.addValue("historyLimit", FamilyChatService.HISTORY_LIMIT);
     }
+    if (scope.elderlyProfile() && "care_memberships".equals(table)) {
+      parameters.addValue("selfUserId", scope.selfUserId());
+    }
 
     List<String> columns = columnsFor(table);
     return jdbc.query(
@@ -578,6 +713,37 @@ public class SyncService {
               "user_id",
               "roles",
               "status",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "care_shifts" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "caregiver_id",
+              "assignment_type",
+              "start_date",
+              "end_date",
+              "week_days",
+              "start_time",
+              "end_time",
+              "notes",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "visits" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "title",
+              "professional",
+              "modality",
+              "visit_date",
+              "start_time",
+              "end_time",
+              "location",
+              "attendee_id",
+              "notes",
               "created_at",
               "updated_at",
               "deleted_at");
@@ -764,7 +930,8 @@ public class SyncService {
     };
   }
 
-  private Map<String, Object> toWatermelonRecord(String table, Map<String, Object> row) {
+  private Map<String, Object> toWatermelonRecord(
+      String table, Map<String, Object> row, SyncScope scope) {
     Map<String, Object> record = new LinkedHashMap<>();
     record.put("id", SyncTimestamps.uuidToString(row.get("id")));
     record.put("created_at", SyncTimestamps.toEpochMillisOrNull(row.get("created_at")));
@@ -774,22 +941,27 @@ public class SyncService {
       case "users" -> {
         record.put("first_name", row.get("first_name"));
         record.put("last_name", row.get("last_name"));
-        record.put("email", row.get("email"));
-        record.put("phone", row.get("phone"));
         record.put("role", row.get("role"));
+        if (!scope.elderlyProfile()) {
+          record.put("email", row.get("email"));
+          record.put("phone", row.get("phone"));
+        }
       }
       case "elderlies" -> {
-        record.put(
-            "family_coordinator_id", SyncTimestamps.uuidToString(row.get("family_coordinator_id")));
         record.put("first_name", row.get("first_name"));
         record.put("last_name", row.get("last_name"));
         record.put("birth_date", SyncTimestamps.toIsoDate(row.get("birth_date")));
         record.put("blood_type", row.get("blood_type"));
         record.put("allergies", row.get("allergies"));
-        record.put("sip_number", row.get("sip_number"));
-        record.put("pathologies", row.get("pathologies"));
-        record.put("doctor_name", row.get("doctor_name"));
-        record.put("doctor_phone", row.get("doctor_phone"));
+        if (!scope.elderlyProfile()) {
+          record.put(
+              "family_coordinator_id",
+              SyncTimestamps.uuidToString(row.get("family_coordinator_id")));
+          record.put("sip_number", row.get("sip_number"));
+          record.put("pathologies", row.get("pathologies"));
+          record.put("doctor_name", row.get("doctor_name"));
+          record.put("doctor_phone", row.get("doctor_phone"));
+        }
       }
       case "caregiver_assignments" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
@@ -801,6 +973,31 @@ public class SyncService {
         record.put("user_id", SyncTimestamps.uuidToString(row.get("user_id")));
         record.put("roles", row.get("roles"));
         record.put("status", row.get("status"));
+      }
+      case "care_shifts" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("assignment_type", row.get("assignment_type"));
+        record.put("start_date", SyncTimestamps.toIsoDate(row.get("start_date")));
+        record.put("end_date", SyncTimestamps.toIsoDate(row.get("end_date")));
+        record.put("week_days", row.get("week_days"));
+        record.put("start_time", CareShiftFields.formatHhMm(toLocalTime(row.get("start_time"))));
+        record.put("end_time", CareShiftFields.formatHhMm(toLocalTime(row.get("end_time"))));
+        record.put("notes", row.get("notes"));
+      }
+      case "visits" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("title", row.get("title"));
+        record.put("professional", row.get("professional"));
+        record.put("visit_date", SyncTimestamps.toIsoDate(row.get("visit_date")));
+        record.put("start_time", CareShiftFields.formatHhMm(toLocalTime(row.get("start_time"))));
+        if (!scope.elderlyProfile()) {
+          record.put("modality", row.get("modality"));
+          record.put("end_time", CareShiftFields.formatHhMm(toLocalTime(row.get("end_time"))));
+          record.put("location", row.get("location"));
+          record.put("attendee_id", SyncTimestamps.uuidToString(row.get("attendee_id")));
+          record.put("notes", row.get("notes"));
+        }
       }
       case "medications" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
@@ -852,7 +1049,9 @@ public class SyncService {
         record.put(
             "administered_at", SyncTimestamps.toEpochMillisOrNull(row.get("administered_at")));
         record.put("status", row.get("status"));
-        record.put("exception_reason", row.get("exception_reason"));
+        if (!scope.elderlyProfile()) {
+          record.put("exception_reason", row.get("exception_reason"));
+        }
       }
       case "incidents" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
@@ -954,12 +1153,17 @@ public class SyncService {
     return record;
   }
 
-  private void applyCreatesAndUpdates(String table, List<Map<String, Object>> records) {
+  private void applyCreatesAndUpdates(
+      String table, List<Map<String, Object>> records, Set<String> noopMedicationLogs) {
     if (records == null || records.isEmpty()) {
       return;
     }
 
     for (Map<String, Object> record : records) {
+      if ("medication_logs".equals(table)
+          && noopMedicationLogs.contains(Objects.toString(record.get("id"), ""))) {
+        continue;
+      }
       upsertRecord(table, record);
     }
   }
@@ -1020,6 +1224,8 @@ public class SyncService {
       case "elderlies" -> upsertElderly(id, record);
       case "caregiver_assignments" -> upsertAssignment(id, record);
       case "care_memberships" -> upsertCareMembership(id, record);
+      case "care_shifts" -> upsertCareShift(id, record);
+      case "visits" -> upsertVisit(id, record);
       case "medications" -> upsertMedication(id, record);
       case "prescriptions" -> upsertPrescription(id, record);
       case "routines" -> upsertRoutine(id, record);
@@ -1246,6 +1452,75 @@ public class SyncService {
     }
   }
 
+  private void upsertCareShift(UUID id, Map<String, Object> record) {
+    CareShiftFields.validate(record);
+
+    CareShift existing = entityManager.find(CareShift.class, id);
+    CareShift shift = existing != null ? existing : new CareShift();
+    if (existing == null) {
+      shift.setId(id);
+    } else {
+      UUID incomingElderly = SyncTimestamps.parseUuid(record.get("elderly_id"));
+      if (incomingElderly != null
+          && existing.getElderly() != null
+          && !incomingElderly.equals(existing.getElderly().getId())) {
+        throw new org.springframework.web.server.ResponseStatusException(
+            org.springframework.http.HttpStatus.BAD_REQUEST,
+            "No se puede cambiar elderly_id de un turno.");
+      }
+    }
+
+    CareShiftAssignmentType type = CareShiftFields.parseType(record.get("assignment_type"));
+    shift.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    shift.setCaregiver(
+        entityManager.getReference(
+            User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
+    shift.setAssignmentType(type);
+    shift.setStartDate(CareShiftFields.requireDate(record.get("start_date"), "start_date"));
+    shift.setEndDate(CareShiftFields.optionalDate(record.get("end_date"), "end_date"));
+    String weekDays = CareShiftFields.optionalString(record.get("week_days"));
+    shift.setWeekDays(weekDays == null ? null : CareShiftFields.normalizeWeekDays(weekDays));
+    shift.setStartTime(CareShiftFields.requireTime(record.get("start_time"), "start_time"));
+    shift.setEndTime(CareShiftFields.requireTime(record.get("end_time"), "end_time"));
+    shift.setNotes(CareShiftFields.optionalString(record.get("notes")));
+    shift.setDeletedAt(null);
+    if (existing == null) {
+      entityManager.persist(shift);
+    }
+  }
+
+  private void upsertVisit(UUID id, Map<String, Object> record) {
+    VisitFields.validate(record);
+
+    Visit existing = entityManager.find(Visit.class, id);
+    Visit visit = existing != null ? existing : new Visit();
+    if (existing == null) {
+      visit.setId(id);
+    }
+
+    VisitModality modality = VisitFields.parseModality(record.get("modality"));
+    visit.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    visit.setTitle(VisitFields.optionalTrimmed(record.get("title")));
+    visit.setProfessional(VisitFields.optionalTrimmed(record.get("professional")));
+    visit.setModality(modality);
+    visit.setVisitDate(CareShiftFields.requireDate(record.get("visit_date"), "visit_date"));
+    visit.setStartTime(CareShiftFields.requireTime(record.get("start_time"), "start_time"));
+    visit.setEndTime(CareShiftFields.requireTime(record.get("end_time"), "end_time"));
+    visit.setLocation(VisitFields.resolveLocation(modality, record.get("location")));
+    visit.setAttendee(
+        entityManager.getReference(
+            User.class, SyncTimestamps.parseUuid(record.get("attendee_id"))));
+    visit.setNotes(VisitFields.optionalTrimmed(record.get("notes")));
+    visit.setDeletedAt(null);
+    if (existing == null) {
+      entityManager.persist(visit);
+    }
+  }
+
   private void upsertMedication(UUID id, Map<String, Object> record) {
     Medication existing = entityManager.find(Medication.class, id);
 
@@ -1373,26 +1648,39 @@ public class SyncService {
 
   private void upsertMedicationLog(UUID id, Map<String, Object> record) {
     MedicationLog existing = entityManager.find(MedicationLog.class, id);
-
-    MedicationLog log = existing != null ? existing : new MedicationLog();
-    if (existing == null) {
-      log.setId(id);
+    if (existing != null) {
+      // First-write wins: never rewrite actor, status, timestamps or re-emit effects.
+      return;
     }
 
-    log.setPrescription(
-        entityManager.getReference(
-            Prescription.class, SyncTimestamps.parseUuid(record.get("prescription_id"))));
+    // Defensive unique-slot check inside the same sync transaction/advisory lock.
+    LocalDateTime scheduled = SyncTimestamps.parseDateTimeMillis(record.get("scheduled_time"));
+    UUID prescriptionId = SyncTimestamps.parseUuid(record.get("prescription_id"));
+    if (prescriptionId != null && scheduled != null) {
+      var bySlot =
+          jdbc.queryForList(
+              """
+              SELECT id FROM medication_logs
+              WHERE prescription_id = :prescriptionId AND scheduled_time = :scheduled
+              """,
+              Map.of("prescriptionId", prescriptionId, "scheduled", scheduled));
+      if (!bySlot.isEmpty()) {
+        return;
+      }
+    }
+
+    MedicationLog log = new MedicationLog();
+    log.setId(id);
+    log.setPrescription(entityManager.getReference(Prescription.class, prescriptionId));
     log.setCaregiver(
         entityManager.getReference(
             User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
-    log.setScheduledTime(SyncTimestamps.parseDateTimeMillis(record.get("scheduled_time")));
+    log.setScheduledTime(scheduled);
     log.setAdministeredAt(SyncTimestamps.parseDateTimeMillis(record.get("administered_at")));
     log.setStatus(MedicationLogStatus.valueOf(record.get("status").toString()));
     log.setExceptionReason(asString(record.get("exception_reason")));
     log.setDeletedAt(null);
-    if (existing == null) {
-      entityManager.persist(log);
-    }
+    entityManager.persist(log);
     entityManager.flush();
     careAlertService.onMedicationLogUpserted(id);
   }
@@ -1791,6 +2079,19 @@ public class SyncService {
     }
   }
 
+  private static java.time.LocalTime toLocalTime(Object value) {
+    if (value == null) {
+      return null;
+    }
+    if (value instanceof java.time.LocalTime localTime) {
+      return localTime;
+    }
+    if (value instanceof java.sql.Time time) {
+      return time.toLocalTime();
+    }
+    return java.time.LocalTime.parse(value.toString());
+  }
+
   private static String asString(Object value) {
     return value == null ? null : value.toString();
   }
@@ -1819,5 +2120,7 @@ public class SyncService {
       Set<UUID> userIds,
       Set<UUID> revokedElderlyIds,
       Set<UUID> fullSyncElderlyIds,
-      Set<UUID> fullSyncUserIds) {}
+      Set<UUID> fullSyncUserIds,
+      boolean elderlyProfile,
+      UUID selfUserId) {}
 }

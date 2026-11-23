@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
@@ -44,6 +45,9 @@ class SyncPushGuardFamilyChatTest {
   void setUp() {
     guard = new SyncPushGuard(namedJdbc);
     lenient().when(namedJdbc.getJdbcTemplate()).thenReturn(rawJdbc);
+    lenient()
+        .when(rawJdbc.queryForObject(contains("clock_timestamp"), eq(Long.class)))
+        .thenReturn(10_000L);
   }
 
   private UserPrincipal principalOf(UUID userId) {

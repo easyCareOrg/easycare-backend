@@ -149,6 +149,17 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <executions>
+                    <!-- Activates elderly demo fixture only for `mvn spring-boot:run` (default-cli), not packaged jar/CI. -->
+                    <execution>
+                        <id>default-cli</id>
+                        <configuration>
+                            <systemPropertyVariables>
+                                <easycare.development.elderly-demo>true</easycare.development.elderly-demo>
+                            </systemPropertyVariables>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

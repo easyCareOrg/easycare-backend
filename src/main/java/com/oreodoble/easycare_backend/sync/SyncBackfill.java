@@ -29,6 +29,14 @@ public class SyncBackfill implements ApplicationRunner {
     jdbc.execute(
         "ALTER TABLE routines ADD CONSTRAINT routines_recurrence_check CHECK (recurrence IN ('DAILY', 'WEEKLY', 'CUSTOM', 'MONTHLY'))");
 
+    // Hibernate EnumType.STRING on users.role creates a varchar CHECK; widen it for ELDERLY
+    // (same DROP/ADD pattern as routines_recurrence_check). Migration key records the upgrade.
+    jdbc.execute("ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check");
+    jdbc.execute(
+        "ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IS NULL OR role IN ('FAMILY_COORDINATOR','CAREGIVER','ELDERLY'))");
+    jdbc.update(
+        "INSERT INTO sync_data_migrations (migration_key) VALUES ('role-elderly-v1') ON CONFLICT DO NOTHING");
+
     backfillCareMemberships();
 
     int firstRun =

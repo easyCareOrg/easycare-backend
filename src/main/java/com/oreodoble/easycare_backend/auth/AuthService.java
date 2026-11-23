@@ -9,6 +9,7 @@ import com.oreodoble.easycare_backend.auth.google.GoogleIdTokenPayload;
 import com.oreodoble.easycare_backend.auth.google.GoogleTokenVerifier;
 import com.oreodoble.easycare_backend.model.RefreshToken;
 import com.oreodoble.easycare_backend.model.User;
+import com.oreodoble.easycare_backend.model.enums.Role;
 import com.oreodoble.easycare_backend.repository.RefreshTokenRepository;
 import com.oreodoble.easycare_backend.repository.UserRepository;
 import com.oreodoble.easycare_backend.security.JwtService;
@@ -59,6 +60,11 @@ public class AuthService {
     String normalizedEmail = request.email().toLowerCase().trim();
     if (userRepository.existsByEmail(normalizedEmail)) {
       throw new ResponseStatusException(HttpStatus.CONFLICT, "El email ya está registrado");
+    }
+
+    if (request.role() == Role.ELDERLY) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "El rol de adulto mayor solo se concede por invitación");
     }
 
     // Unified with Google: no role → incomplete onboarding. Explicit role keeps legacy complete
