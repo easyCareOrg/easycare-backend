@@ -33,9 +33,71 @@ public class CloudinaryStorageService {
    * reference to persist in the database (not a playable URL).
    */
   public String uploadHandoverAudio(MultipartFile file, UUID elderlyId, UUID handoverAudioId) {
+    return uploadAuthenticated(
+        file,
+        "video",
+        "handovers/" + elderlyId,
+        handoverAudioId.toString(),
+        deriveFormatFromFilename(file != null ? file.getOriginalFilename() : null, "m4a"),
+        "El archivo de audio es obligatorio",
+        "Error al subir el audio a Cloudinary");
+  }
+
+  /**
+   * Uploads a family-chat image as an authenticated image asset and returns a stable Cloudinary
+   * reference to persist in the database (not a delivery URL).
+   */
+  public String uploadFamilyChatImage(MultipartFile file, UUID elderlyId, UUID messageId) {
+    return uploadAuthenticated(
+        file,
+        "image",
+        "family-chat/" + elderlyId,
+        messageId.toString(),
+        deriveFormatFromFilename(file != null ? file.getOriginalFilename() : null, "jpg"),
+        "El archivo de imagen es obligatorio",
+        "Error al subir la imagen a Cloudinary");
+  }
+
+  /**
+   * Best-effort delete of a Cloudinary asset. Returns {@code true} when Cloudinary accepted the
+   * destroy call; swallows transport/API failures so chat soft-delete is never blocked.
+   */
+  public boolean destroyRef(String storedRef) {
+    if (storedRef == null || storedRef.isBlank() || !isCloudinaryRef(storedRef.trim())) {
+      return false;
+    }
+    try {
+      CloudinaryRef ref = parseRef(storedRef.trim());
+      @SuppressWarnings("unchecked")
+      Map<String, Object> result =
+          cloudinary
+              .uploader()
+              .destroy(
+                  ref.publicId(),
+                  ObjectUtils.asMap(
+                      "resource_type",
+                      ref.resourceType(),
+                      "type",
+                      ref.type(),
+                      "invalidate",
+                      true));
+      Object status = result == null ? null : result.get("result");
+      return "ok".equals(status) || "not found".equals(status);
+    } catch (Exception e) {
+      return false;
+    }
+  }
+
+  private String uploadAuthenticated(
+      MultipartFile file,
+      String defaultResourceType,
+      String folder,
+      String publicId,
+      String fallbackFormat,
+      String emptyMessage,
+      String errorMessage) {
     if (file == null || file.isEmpty()) {
-      throw new ResponseStatusException(
-          HttpStatus.BAD_REQUEST, "El archivo de audio es obligatorio");
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, emptyMessage);
     }
 
     try {
@@ -47,27 +109,27 @@ public class CloudinaryStorageService {
                   file.getBytes(),
                   ObjectUtils.asMap(
                       "resource_type",
-                      "video",
+                      defaultResourceType,
                       "type",
                       "authenticated",
                       "folder",
-                      "handovers/" + elderlyId,
+                      folder,
                       "public_id",
-                      handoverAudioId.toString(),
+                      publicId,
                       "overwrite",
                       true,
                       "invalidate",
                       true));
 
-      String publicId = asNonBlank(result.get("public_id"));
-      if (publicId == null) {
+      String resolvedPublicId = asNonBlank(result.get("public_id"));
+      if (resolvedPublicId == null) {
         throw new ResponseStatusException(
             HttpStatus.BAD_GATEWAY, "Cloudinary no devolvió public_id");
       }
 
       String resourceType = asNonBlank(result.get("resource_type"));
       if (resourceType == null) {
-        resourceType = "video";
+        resourceType = defaultResourceType;
       }
       String type = asNonBlank(result.get("type"));
       if (type == null) {
@@ -75,18 +137,16 @@ public class CloudinaryStorageService {
       }
       String format = asNonBlank(result.get("format"));
       if (format == null) {
-        format = deriveFormatFromFilename(file.getOriginalFilename());
+        format = fallbackFormat;
       }
 
-      return serializeRef(resourceType, type, publicId, format);
+      return serializeRef(resourceType, type, resolvedPublicId, format);
     } catch (IOException e) {
-      throw new ResponseStatusException(
-          HttpStatus.BAD_GATEWAY, "Error al subir el audio a Cloudinary", e);
+      throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, errorMessage, e);
     } catch (ResponseStatusException e) {
       throw e;
     } catch (RuntimeException e) {
-      throw new ResponseStatusException(
-          HttpStatus.BAD_GATEWAY, "Error al subir el audio a Cloudinary", e);
+      throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, errorMessage, e);
     }
   }
 
@@ -170,13 +230,13 @@ public class CloudinaryStorageService {
     return new CloudinaryRef(resourceType, type, publicId, format);
   }
 
-  private static String deriveFormatFromFilename(String filename) {
+  private static String deriveFormatFromFilename(String filename, String fallback) {
     if (filename == null || filename.isBlank()) {
-      return "m4a";
+      return fallback;
     }
     int dot = filename.lastIndexOf('.');
     if (dot < 0 || dot == filename.length() - 1) {
-      return "m4a";
+      return fallback;
     }
     return filename.substring(dot + 1).toLowerCase(Locale.ROOT);
   }
