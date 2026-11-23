@@ -1702,7 +1702,10 @@ public class SyncService {
     String contentType = asString(record.get("content_type"));
     message.setContentType(contentType == null || contentType.isBlank() ? "text" : contentType);
     applyFamilyMessageMediaUrl(
-        message, existing, asString(record.get("media_url")), asString(record.get("media_url_type")));
+        message,
+        existing,
+        asString(record.get("media_url")),
+        asString(record.get("media_url_type")));
     message.setDeletedAt(null);
     if (newlyCreated) {
       entityManager.persist(message);

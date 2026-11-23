@@ -190,7 +190,8 @@ public class SyncPushGuard {
       if (!readerId.equals(principal.getId())) {
         throw notFound();
       }
-      Map<String, Object> message = referenced("family_messages", record.get("message_id"), pending);
+      Map<String, Object> message =
+          referenced("family_messages", record.get("message_id"), pending);
       if (!elderlyId.equals(uuid(message.get("elderly_id")))) {
         throw notFound();
       }

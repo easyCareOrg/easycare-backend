@@ -30,8 +30,7 @@ public class FamilyMessageMediaService {
         familyMessageRepository
             .findById(messageId)
             .orElseThrow(
-                () ->
-                    new ResponseStatusException(HttpStatus.NOT_FOUND, "Mensaje no encontrado"));
+                () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Mensaje no encontrado"));
 
     elderlyAccessService.findAccessibleBy(message.getElderly().getId(), userId);
 
@@ -62,8 +61,7 @@ public class FamilyMessageMediaService {
         familyMessageRepository
             .findById(messageId)
             .orElseThrow(
-                () ->
-                    new ResponseStatusException(HttpStatus.NOT_FOUND, "Mensaje no encontrado"));
+                () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Mensaje no encontrado"));
 
     elderlyAccessService.findAccessibleBy(message.getElderly().getId(), userId);
 

@@ -75,12 +75,7 @@ public class CloudinaryStorageService {
               .destroy(
                   ref.publicId(),
                   ObjectUtils.asMap(
-                      "resource_type",
-                      ref.resourceType(),
-                      "type",
-                      ref.type(),
-                      "invalidate",
-                      true));
+                      "resource_type", ref.resourceType(), "type", ref.type(), "invalidate", true));
       Object status = result == null ? null : result.get("result");
       return "ok".equals(status) || "not found".equals(status);
     } catch (Exception e) {

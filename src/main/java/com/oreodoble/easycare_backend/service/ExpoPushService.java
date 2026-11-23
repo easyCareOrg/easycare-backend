@@ -62,11 +62,7 @@ public class ExpoPushService {
   }
 
   public void sendFamilyChatMessage(
-      UUID messageId,
-      UUID elderlyId,
-      String title,
-      String body,
-      List<UUID> recipientUserIds) {
+      UUID messageId, UUID elderlyId, String title, String body, List<UUID> recipientUserIds) {
     if (recipientUserIds == null || recipientUserIds.isEmpty()) {
       return;
     }
