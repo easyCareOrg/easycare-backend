@@ -43,7 +43,9 @@ public class SyncPushGuard {
           "vital_signs",
           "handover_audios",
           "handover_extractions",
-          "log_entries");
+          "log_entries",
+          "family_messages",
+          "family_message_reads");
   private static final Set<String> READ_ONLY =
       Set.of("users", "elderlies", "caregiver_assignments", "care_alerts");
   private static final Set<String> OWNER_ONLY =
@@ -387,6 +389,55 @@ public class SyncPushGuard {
             deletedMembershipIds)) {
           throw badRequest("El cuidador destino debe estar activo en el mismo mayor.");
         }
+      }
+    }
+    if (table.equals("family_messages")) {
+      UUID senderId = uuid(record.get("sender_id"));
+      if (!senderId.equals(principal.getId())) {
+        throw notFound();
+      }
+      if (existing != null
+          && !Objects.equals(
+              record.get("sender_id").toString(),
+              Objects.toString(existing.get("sender_id"), null))) {
+        throw notFound();
+      }
+      if (record != existing) {
+        String contentType =
+            Objects.toString(record.get("content_type"), "text").trim().toLowerCase();
+        if (!contentType.equals("text") && !contentType.equals("image")) {
+          throw badRequest("content_type de mensaje no válido.");
+        }
+        String body = Objects.toString(record.get("body"), "").trim();
+        String mediaUrl = Objects.toString(record.get("media_url"), "").trim();
+        boolean hasMedia = !mediaUrl.isEmpty();
+        if (contentType.equals("image")) {
+          if (!hasMedia && body.isEmpty()) {
+            throw badRequest("Un mensaje de imagen necesita media_url o caption.");
+          }
+        } else if (body.isEmpty()) {
+          throw badRequest("El mensaje no puede estar vacío.");
+        }
+      }
+    }
+    if (table.equals("family_message_reads")) {
+      UUID readerId = uuid(record.get("user_id"));
+      if (!readerId.equals(principal.getId())) {
+        throw notFound();
+      }
+      Map<String, Object> message =
+          referenced("family_messages", record.get("message_id"), pending);
+      if (!elderlyId.equals(uuid(message.get("elderly_id")))) {
+        throw notFound();
+      }
+      if (existing != null
+          && (!Objects.equals(
+                  record.get("message_id").toString(),
+                  Objects.toString(existing.get("message_id"), null))
+              || !Objects.equals(
+                  record.get("user_id").toString(),
+                  Objects.toString(existing.get("user_id"), null)))) {
+        throw badRequest("No se puede reasignar una lectura de mensaje.");
       }
     }
     // Every create/update re-checks the attendee (not only when it changes), so an edit can never

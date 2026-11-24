@@ -5,6 +5,8 @@ import com.oreodoble.easycare_backend.model.CareShift;
 import com.oreodoble.easycare_backend.model.CaregiverAssignment;
 import com.oreodoble.easycare_backend.model.DailyTask;
 import com.oreodoble.easycare_backend.model.Elderly;
+import com.oreodoble.easycare_backend.model.FamilyMessage;
+import com.oreodoble.easycare_backend.model.FamilyMessageRead;
 import com.oreodoble.easycare_backend.model.HandoverAudio;
 import com.oreodoble.easycare_backend.model.HandoverExtraction;
 import com.oreodoble.easycare_backend.model.Incident;
@@ -33,6 +35,8 @@ import com.oreodoble.easycare_backend.model.enums.VitalSignType;
 import com.oreodoble.easycare_backend.security.UserPrincipal;
 import com.oreodoble.easycare_backend.service.CareAlertService;
 import com.oreodoble.easycare_backend.service.CloudinaryStorageService;
+import com.oreodoble.easycare_backend.service.FamilyChatService;
+import com.oreodoble.easycare_backend.service.FamilyMessageMediaService;
 import com.oreodoble.easycare_backend.service.HandoverAudioProcessingService;
 import com.oreodoble.easycare_backend.sync.dto.PullResponse;
 import com.oreodoble.easycare_backend.sync.dto.PushRequest;
@@ -79,7 +83,9 @@ public class SyncService {
           "handover_audios",
           "handover_extractions",
           "log_entries",
-          "care_alerts");
+          "care_alerts",
+          "family_messages",
+          "family_message_reads");
 
   private static final Set<String> ELDERLY_PULL_TABLES =
       Set.of(
@@ -100,6 +106,7 @@ public class SyncService {
   private final HandoverAudioProcessingService handoverAudioProcessingService;
   private final CloudinaryStorageService cloudinaryStorageService;
   private final CareAlertService careAlertService;
+  private final FamilyChatService familyChatService;
   private final SyncPushGuard pushGuard;
   private final NamedParameterJdbcTemplate jdbc;
 
@@ -592,6 +599,38 @@ public class SyncService {
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
               """;
+          case "family_messages" ->
+              """
+              SELECT id, elderly_id, sender_id, body, content_type, media_url, media_url_type,
+                     created_at, updated_at, deleted_at
+              FROM (
+                SELECT id, elderly_id, sender_id, body, content_type, media_url, media_url_type,
+                       created_at, updated_at, deleted_at,
+                       ROW_NUMBER() OVER (
+                         PARTITION BY elderly_id
+                         ORDER BY created_at DESC, id DESC
+                       ) AS rn
+                FROM family_messages
+                WHERE elderly_id IN (:elderlyIds)
+                  AND deleted_at IS NULL
+              ) live
+              WHERE live.rn <= :historyLimit
+                AND (CAST(:since AS timestamp) IS NULL OR live.updated_at > CAST(:since AS timestamp))
+              UNION ALL
+              SELECT id, elderly_id, sender_id, body, content_type, media_url, media_url_type,
+                     created_at, updated_at, deleted_at
+              FROM family_messages
+              WHERE elderly_id IN (:elderlyIds)
+                AND deleted_at IS NOT NULL
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "family_message_reads" ->
+              """
+              SELECT id, message_id, user_id, elderly_id, read_at, created_at, updated_at, deleted_at
+              FROM family_message_reads
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
           default -> throw new IllegalArgumentException("Unknown sync table: " + table);
         };
 
@@ -610,6 +649,9 @@ public class SyncService {
       parameters.addValue("userIds", scope.userIds());
     } else {
       parameters.addValue("elderlyIds", scope.elderlyIds());
+    }
+    if ("family_messages".equals(table)) {
+      parameters.addValue("historyLimit", FamilyChatService.HISTORY_LIMIT);
     }
     if (scope.elderlyProfile() && "care_memberships".equals(table)) {
       parameters.addValue("selfUserId", scope.selfUserId());
@@ -862,6 +904,28 @@ public class SyncService {
               "created_at",
               "updated_at",
               "deleted_at");
+      case "family_messages" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "sender_id",
+              "body",
+              "content_type",
+              "media_url",
+              "media_url_type",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "family_message_reads" ->
+          List.of(
+              "id",
+              "message_id",
+              "user_id",
+              "elderly_id",
+              "read_at",
+              "created_at",
+              "updated_at",
+              "deleted_at");
       default -> List.of();
     };
   }
@@ -1063,6 +1127,26 @@ public class SyncService {
         record.put("source_id", SyncTimestamps.uuidToString(row.get("source_id")));
         record.put("dedupe_key", row.get("dedupe_key"));
       }
+      case "family_messages" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("sender_id", SyncTimestamps.uuidToString(row.get("sender_id")));
+        record.put("body", row.get("body"));
+        record.put("content_type", row.get("content_type"));
+        // Clients receive a signed delivery URL; DB keeps the stable Cloudinary ref.
+        Object storedMediaUrl = row.get("media_url");
+        record.put(
+            "media_url",
+            storedMediaUrl == null
+                ? null
+                : cloudinaryStorageService.toDeliveryUrlOrPassthrough(storedMediaUrl.toString()));
+        record.put("media_url_type", row.get("media_url_type"));
+      }
+      case "family_message_reads" -> {
+        record.put("message_id", SyncTimestamps.uuidToString(row.get("message_id")));
+        record.put("user_id", SyncTimestamps.uuidToString(row.get("user_id")));
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("read_at", SyncTimestamps.toEpochMillisOrNull(row.get("read_at")));
+      }
       default -> {}
     }
 
@@ -1097,6 +1181,10 @@ public class SyncService {
   private void softDelete(String table, UUID id) {
     if (id == null) {
       return;
+    }
+
+    if ("family_messages".equals(table)) {
+      familyChatService.destroyMediaBestEffort(id);
     }
 
     if ("care_memberships".equals(table)) {
@@ -1148,6 +1236,8 @@ public class SyncService {
       case "handover_audios" -> upsertHandoverAudio(id, record);
       case "handover_extractions" -> upsertHandoverExtraction(id, record);
       case "log_entries" -> upsertLogEntry(id, record);
+      case "family_messages" -> upsertFamilyMessage(id, record);
+      case "family_message_reads" -> upsertFamilyMessageRead(id, record);
       default -> {}
     }
   }
@@ -1878,6 +1968,114 @@ public class SyncService {
     entry.setDeletedAt(null);
     if (existing == null) {
       entityManager.persist(entry);
+    }
+  }
+
+  private void upsertFamilyMessage(UUID id, Map<String, Object> record) {
+    FamilyMessage existing = entityManager.find(FamilyMessage.class, id);
+    boolean newlyCreated = existing == null;
+
+    FamilyMessage message = newlyCreated ? new FamilyMessage() : existing;
+    if (newlyCreated) {
+      message.setId(id);
+    }
+
+    message.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    message.setSender(
+        entityManager.getReference(User.class, SyncTimestamps.parseUuid(record.get("sender_id"))));
+    String body = asString(record.get("body"));
+    message.setBody(body == null ? "" : body);
+    String contentType = asString(record.get("content_type"));
+    message.setContentType(contentType == null || contentType.isBlank() ? "text" : contentType);
+    applyFamilyMessageMediaUrl(
+        message,
+        existing,
+        asString(record.get("media_url")),
+        asString(record.get("media_url_type")));
+    message.setDeletedAt(null);
+    if (newlyCreated) {
+      entityManager.persist(message);
+    }
+    entityManager.flush();
+    familyChatService.onMessageUpserted(id, newlyCreated);
+  }
+
+  /**
+   * Never persist device {@code file://} paths for chat images. If the server already has a remote
+   * Cloudinary ref, keep it even when the client still reports LOCAL / file:// or a temporary
+   * signed HTTPS URL.
+   */
+  private static void applyFamilyMessageMediaUrl(
+      FamilyMessage message, FamilyMessage existing, String incomingUrl, String incomingUrlType) {
+    boolean serverHasRemote =
+        existing != null
+            && FamilyMessageMediaService.MEDIA_URL_TYPE_REMOTE.equalsIgnoreCase(
+                existing.getMediaUrlType())
+            && existing.getMediaUrl() != null
+            && !isLocalDeviceAudioUrl(existing.getMediaUrl());
+
+    if (serverHasRemote) {
+      message.setMediaUrl(existing.getMediaUrl());
+      message.setMediaUrlType(FamilyMessageMediaService.MEDIA_URL_TYPE_REMOTE);
+      return;
+    }
+
+    boolean incomingLocal =
+        FamilyMessageMediaService.MEDIA_URL_TYPE_LOCAL.equalsIgnoreCase(incomingUrlType)
+            || isLocalDeviceAudioUrl(incomingUrl);
+    if (incomingLocal) {
+      message.setMediaUrl(LOCAL_AUDIO_PLACEHOLDER);
+      message.setMediaUrlType(FamilyMessageMediaService.MEDIA_URL_TYPE_LOCAL);
+      return;
+    }
+
+    if (incomingUrl != null && CloudinaryStorageService.isCloudinaryRef(incomingUrl)) {
+      message.setMediaUrl(incomingUrl);
+      message.setMediaUrlType(FamilyMessageMediaService.MEDIA_URL_TYPE_REMOTE);
+      return;
+    }
+
+    if (incomingUrl != null && looksLikeSignedOrPublicHttpUrl(incomingUrl)) {
+      message.setMediaUrl(LOCAL_AUDIO_PLACEHOLDER);
+      message.setMediaUrlType(FamilyMessageMediaService.MEDIA_URL_TYPE_LOCAL);
+      return;
+    }
+
+    if (incomingUrl == null || incomingUrl.isBlank()) {
+      message.setMediaUrl(null);
+      message.setMediaUrlType(null);
+      return;
+    }
+
+    message.setMediaUrl(incomingUrl);
+    message.setMediaUrlType(
+        incomingUrlType != null && !incomingUrlType.isBlank()
+            ? incomingUrlType.trim().toUpperCase()
+            : FamilyMessageMediaService.MEDIA_URL_TYPE_REMOTE);
+  }
+
+  private void upsertFamilyMessageRead(UUID id, Map<String, Object> record) {
+    FamilyMessageRead existing = entityManager.find(FamilyMessageRead.class, id);
+
+    FamilyMessageRead read = existing != null ? existing : new FamilyMessageRead();
+    if (existing == null) {
+      read.setId(id);
+    }
+
+    read.setMessage(
+        entityManager.getReference(
+            FamilyMessage.class, SyncTimestamps.parseUuid(record.get("message_id"))));
+    read.setUser(
+        entityManager.getReference(User.class, SyncTimestamps.parseUuid(record.get("user_id"))));
+    read.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    read.setReadAt(SyncTimestamps.parseDateTimeMillis(record.get("read_at")));
+    read.setDeletedAt(null);
+    if (existing == null) {
+      entityManager.persist(read);
     }
   }
 

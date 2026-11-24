@@ -58,6 +58,43 @@ public class ExpoPushService {
       messages.add(message);
     }
 
+    sendBatch(messages, "alert " + alertId);
+  }
+
+  public void sendFamilyChatMessage(
+      UUID messageId, UUID elderlyId, String title, String body, List<UUID> recipientUserIds) {
+    if (recipientUserIds == null || recipientUserIds.isEmpty()) {
+      return;
+    }
+    List<DevicePushToken> tokens = tokenRepository.findByUserIdIn(recipientUserIds);
+    if (tokens.isEmpty()) {
+      return;
+    }
+
+    String collapseId = "family-chat-" + elderlyId;
+    List<Map<String, Object>> messages = new ArrayList<>();
+    for (DevicePushToken token : tokens) {
+      Map<String, Object> data = new HashMap<>();
+      data.put("type", "FAMILY_CHAT");
+      data.put("elderlyId", elderlyId.toString());
+      data.put("messageId", messageId.toString());
+
+      Map<String, Object> message = new HashMap<>();
+      message.put("to", token.getExpoPushToken());
+      message.put("title", title);
+      message.put("body", body);
+      message.put("sound", "default");
+      message.put("priority", "high");
+      message.put("channelId", "care-messages");
+      message.put("collapseId", collapseId);
+      message.put("data", data);
+      messages.add(message);
+    }
+
+    sendBatch(messages, "family chat " + messageId);
+  }
+
+  private void sendBatch(List<Map<String, Object>> messages, String context) {
     try {
       webClientBuilder
           .build()
@@ -70,7 +107,7 @@ public class ExpoPushService {
           .bodyToMono(String.class)
           .block();
     } catch (Exception ex) {
-      log.warn("Failed to send Expo push for alert {}: {}", alertId, ex.getMessage());
+      log.warn("Failed to send Expo push for {}: {}", context, ex.getMessage());
     }
   }
 }
