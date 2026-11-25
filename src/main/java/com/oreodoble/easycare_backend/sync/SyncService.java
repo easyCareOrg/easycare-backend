@@ -14,6 +14,8 @@ import com.oreodoble.easycare_backend.model.LogEntry;
 import com.oreodoble.easycare_backend.model.Medication;
 import com.oreodoble.easycare_backend.model.MedicationLog;
 import com.oreodoble.easycare_backend.model.Prescription;
+import com.oreodoble.easycare_backend.model.PrescriptionScan;
+import com.oreodoble.easycare_backend.model.PrescriptionScanItem;
 import com.oreodoble.easycare_backend.model.Routine;
 import com.oreodoble.easycare_backend.model.User;
 import com.oreodoble.easycare_backend.model.Visit;
@@ -27,6 +29,10 @@ import com.oreodoble.easycare_backend.model.enums.IncidentType;
 import com.oreodoble.easycare_backend.model.enums.MedicationFormat;
 import com.oreodoble.easycare_backend.model.enums.MedicationLogStatus;
 import com.oreodoble.easycare_backend.model.enums.MembershipStatus;
+import com.oreodoble.easycare_backend.model.enums.PrescriptionScanFailureCode;
+import com.oreodoble.easycare_backend.model.enums.PrescriptionScanItemStatus;
+import com.oreodoble.easycare_backend.model.enums.PrescriptionScanProcessingStatus;
+import com.oreodoble.easycare_backend.model.enums.PrescriptionScanUrlType;
 import com.oreodoble.easycare_backend.model.enums.Role;
 import com.oreodoble.easycare_backend.model.enums.RoutineRecurrence;
 import com.oreodoble.easycare_backend.model.enums.TaskStatus;
@@ -38,6 +44,8 @@ import com.oreodoble.easycare_backend.service.CloudinaryStorageService;
 import com.oreodoble.easycare_backend.service.FamilyChatService;
 import com.oreodoble.easycare_backend.service.FamilyMessageMediaService;
 import com.oreodoble.easycare_backend.service.HandoverAudioProcessingService;
+import com.oreodoble.easycare_backend.service.PrescriptionScanProcessingService;
+import com.oreodoble.easycare_backend.service.PrescriptionScanService;
 import com.oreodoble.easycare_backend.sync.dto.PullResponse;
 import com.oreodoble.easycare_backend.sync.dto.PushRequest;
 import com.oreodoble.easycare_backend.sync.dto.TableChanges;
@@ -82,6 +90,8 @@ public class SyncService {
           "vital_signs",
           "handover_audios",
           "handover_extractions",
+          "prescription_scans",
+          "prescription_scan_items",
           "log_entries",
           "care_alerts",
           "family_messages",
@@ -102,8 +112,12 @@ public class SyncService {
   /** Placeholder stored instead of device {@code file://} paths during metadata sync. */
   private static final String LOCAL_AUDIO_PLACEHOLDER = "pending://local";
 
+  private static final String LOCAL_IMAGE_PLACEHOLDER = "pending://local";
+
   private final EntityManager entityManager;
   private final HandoverAudioProcessingService handoverAudioProcessingService;
+  private final PrescriptionScanProcessingService prescriptionScanProcessingService;
+  private final PrescriptionScanService prescriptionScanService;
   private final CloudinaryStorageService cloudinaryStorageService;
   private final CareAlertService careAlertService;
   private final FamilyChatService familyChatService;
@@ -582,6 +596,23 @@ public class SyncService {
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
               """;
+          case "prescription_scans" ->
+              """
+              SELECT id, elderly_id, coordinator_id, image_url, url_type, processing_status,
+                     failure_code, failure_message, scanned_at, created_at, updated_at, deleted_at
+              FROM prescription_scans
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
+          case "prescription_scan_items" ->
+              """
+              SELECT id, prescription_scan_id, elderly_id, status, payload_json,
+                     matched_medication_id, matched_prescription_id, duplicate_of_id, confidence,
+                     created_at, updated_at, deleted_at
+              FROM prescription_scan_items
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
           case "log_entries" ->
               """
               SELECT id, elderly_id, caregiver_id, category, notes, raw_audio_transcript, recorded_at,
@@ -872,6 +903,34 @@ public class SyncService {
               "created_at",
               "updated_at",
               "deleted_at");
+      case "prescription_scans" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "coordinator_id",
+              "image_url",
+              "url_type",
+              "processing_status",
+              "failure_code",
+              "failure_message",
+              "scanned_at",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "prescription_scan_items" ->
+          List.of(
+              "id",
+              "prescription_scan_id",
+              "elderly_id",
+              "status",
+              "payload_json",
+              "matched_medication_id",
+              "matched_prescription_id",
+              "duplicate_of_id",
+              "confidence",
+              "created_at",
+              "updated_at",
+              "deleted_at");
       case "log_entries" ->
           List.of(
               "id",
@@ -1099,6 +1158,35 @@ public class SyncService {
         record.put("source_excerpt", row.get("source_excerpt"));
         record.put("confidence", row.get("confidence"));
       }
+      case "prescription_scans" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("coordinator_id", SyncTimestamps.uuidToString(row.get("coordinator_id")));
+        Object storedUrl = row.get("image_url");
+        record.put(
+            "image_url",
+            storedUrl == null
+                ? null
+                : cloudinaryStorageService.toDeliveryUrlOrPassthrough(storedUrl.toString()));
+        record.put("url_type", row.get("url_type"));
+        record.put("processing_status", row.get("processing_status"));
+        record.put("failure_code", row.get("failure_code"));
+        record.put("failure_message", row.get("failure_message"));
+        record.put("scanned_at", SyncTimestamps.toEpochMillisOrNull(row.get("scanned_at")));
+      }
+      case "prescription_scan_items" -> {
+        record.put(
+            "prescription_scan_id", SyncTimestamps.uuidToString(row.get("prescription_scan_id")));
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("status", row.get("status"));
+        record.put("payload_json", row.get("payload_json"));
+        record.put(
+            "matched_medication_id", SyncTimestamps.uuidToString(row.get("matched_medication_id")));
+        record.put(
+            "matched_prescription_id",
+            SyncTimestamps.uuidToString(row.get("matched_prescription_id")));
+        record.put("duplicate_of_id", SyncTimestamps.uuidToString(row.get("duplicate_of_id")));
+        record.put("confidence", row.get("confidence"));
+      }
       case "log_entries" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
         record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
@@ -1187,6 +1275,19 @@ public class SyncService {
       familyChatService.destroyMediaBestEffort(id);
     }
 
+    if ("prescription_scans".equals(table)) {
+      prescriptionScanService.destroyImageBestEffort(id);
+      entityManager
+          .createNativeQuery(
+              """
+              UPDATE prescription_scan_items
+              SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+              WHERE prescription_scan_id = :id AND deleted_at IS NULL
+              """)
+          .setParameter("id", id)
+          .executeUpdate();
+    }
+
     if ("care_memberships".equals(table)) {
       entityManager.flush();
       var rows =
@@ -1235,6 +1336,8 @@ public class SyncService {
       case "vital_signs" -> upsertVitalSign(id, record);
       case "handover_audios" -> upsertHandoverAudio(id, record);
       case "handover_extractions" -> upsertHandoverExtraction(id, record);
+      case "prescription_scans" -> upsertPrescriptionScan(id, record);
+      case "prescription_scan_items" -> upsertPrescriptionScanItem(id, record);
       case "log_entries" -> upsertLogEntry(id, record);
       case "family_messages" -> upsertFamilyMessage(id, record);
       case "family_message_reads" -> upsertFamilyMessageRead(id, record);
@@ -1823,6 +1926,219 @@ public class SyncService {
 
     if (existing == null) {
       entityManager.persist(extraction);
+    }
+  }
+
+  private void upsertPrescriptionScan(UUID id, Map<String, Object> record) {
+    PrescriptionScan existing = entityManager.find(PrescriptionScan.class, id);
+
+    PrescriptionScan scan = existing != null ? existing : new PrescriptionScan();
+    if (existing == null) {
+      scan.setId(id);
+    }
+
+    scan.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    scan.setCoordinator(
+        entityManager.getReference(
+            User.class, SyncTimestamps.parseUuid(record.get("coordinator_id"))));
+    LocalDateTime scannedAt = SyncTimestamps.parseDateTimeMillis(record.get("scanned_at"));
+    scan.setScannedAt(
+        scannedAt != null
+            ? scannedAt
+            : existing != null && existing.getScannedAt() != null
+                ? existing.getScannedAt()
+                : LocalDateTime.now());
+    scan.setDeletedAt(null);
+
+    String incomingUrl = asString(record.get("image_url"));
+    PrescriptionScanUrlType incomingUrlType =
+        parsePrescriptionScanUrlType(record.get("url_type"), incomingUrl);
+    applyPrescriptionScanUrl(scan, existing, incomingUrl, incomingUrlType);
+
+    PrescriptionScanProcessingStatus incomingStatus =
+        parsePrescriptionScanProcessingStatus(record.get("processing_status"));
+    boolean protectServerProgress =
+        existing != null
+            && prescriptionScanProcessingRank(existing.getProcessingStatus())
+                > prescriptionScanProcessingRank(incomingStatus);
+
+    if (!protectServerProgress) {
+      scan.setProcessingStatus(incomingStatus);
+      if (record.containsKey("failure_code")) {
+        scan.setFailureCode(parsePrescriptionScanFailureCode(record.get("failure_code")));
+      }
+      if (record.containsKey("failure_message")) {
+        String failureMessage = asString(record.get("failure_message"));
+        scan.setFailureMessage(
+            failureMessage != null && !failureMessage.isBlank() ? failureMessage : null);
+      }
+    }
+
+    if (existing == null) {
+      entityManager.persist(scan);
+    }
+
+    if (scan.getProcessingStatus() == PrescriptionScanProcessingStatus.UPLOADED) {
+      enqueuePrescriptionScanProcessingAfterCommit(scan.getId());
+    }
+  }
+
+  private void upsertPrescriptionScanItem(UUID id, Map<String, Object> record) {
+    PrescriptionScanItem existing = entityManager.find(PrescriptionScanItem.class, id);
+
+    PrescriptionScanItem item = existing != null ? existing : new PrescriptionScanItem();
+    if (existing == null) {
+      item.setId(id);
+    }
+
+    UUID scanId = SyncTimestamps.parseUuid(record.get("prescription_scan_id"));
+    item.setPrescriptionScan(entityManager.getReference(PrescriptionScan.class, scanId));
+    item.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    item.setStatus(
+        PrescriptionScanItemStatus.valueOf(record.get("status").toString().trim().toUpperCase()));
+    item.setPayloadJson(asString(record.get("payload_json")));
+    item.setMatchedMedicationId(SyncTimestamps.parseUuid(record.get("matched_medication_id")));
+    item.setMatchedPrescriptionId(SyncTimestamps.parseUuid(record.get("matched_prescription_id")));
+    item.setDuplicateOfId(SyncTimestamps.parseUuid(record.get("duplicate_of_id")));
+    if (record.get("confidence") != null) {
+      item.setConfidence(((Number) record.get("confidence")).floatValue());
+    } else {
+      item.setConfidence(null);
+    }
+    item.setDeletedAt(null);
+
+    if (existing == null) {
+      entityManager.persist(item);
+    }
+
+    // RGPD: wipe ephemeral image once the coordinator finished reviewing every item.
+    if (scanId != null
+        && (item.getStatus() == PrescriptionScanItemStatus.CONFIRMED
+            || item.getStatus() == PrescriptionScanItemStatus.DISMISSED)) {
+      enqueuePrescriptionScanImageCleanupAfterCommit(scanId);
+    }
+  }
+
+  private static void applyPrescriptionScanUrl(
+      PrescriptionScan scan,
+      PrescriptionScan existing,
+      String incomingUrl,
+      PrescriptionScanUrlType incomingUrlType) {
+    boolean serverHasRemote =
+        existing != null
+            && existing.getUrlType() == PrescriptionScanUrlType.REMOTE
+            && existing.getImageUrl() != null
+            && !isLocalDeviceAudioUrl(existing.getImageUrl())
+            && !"pending://deleted".equals(existing.getImageUrl());
+
+    if (serverHasRemote) {
+      scan.setImageUrl(existing.getImageUrl());
+      scan.setUrlType(PrescriptionScanUrlType.REMOTE);
+      return;
+    }
+
+    if (incomingUrlType == PrescriptionScanUrlType.LOCAL || isLocalDeviceAudioUrl(incomingUrl)) {
+      scan.setImageUrl(LOCAL_IMAGE_PLACEHOLDER);
+      scan.setUrlType(PrescriptionScanUrlType.LOCAL);
+      return;
+    }
+
+    if (incomingUrl != null && CloudinaryStorageService.isCloudinaryRef(incomingUrl)) {
+      scan.setImageUrl(incomingUrl);
+      scan.setUrlType(PrescriptionScanUrlType.REMOTE);
+      return;
+    }
+
+    if (incomingUrl != null && looksLikeSignedOrPublicHttpUrl(incomingUrl)) {
+      scan.setImageUrl(LOCAL_IMAGE_PLACEHOLDER);
+      scan.setUrlType(PrescriptionScanUrlType.LOCAL);
+      return;
+    }
+
+    scan.setImageUrl(incomingUrl != null ? incomingUrl : LOCAL_IMAGE_PLACEHOLDER);
+    scan.setUrlType(
+        incomingUrl != null ? PrescriptionScanUrlType.REMOTE : PrescriptionScanUrlType.LOCAL);
+  }
+
+  private static int prescriptionScanProcessingRank(PrescriptionScanProcessingStatus status) {
+    if (status == null) {
+      return 0;
+    }
+    return switch (status) {
+      case PENDING, ERROR, UPLOADING -> 0;
+      case UPLOADED -> 2;
+      case PROCESSING -> 3;
+      case EXTRACTING -> 4;
+      case COMPLETED -> 5;
+    };
+  }
+
+  private void enqueuePrescriptionScanProcessingAfterCommit(UUID scanId) {
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      prescriptionScanProcessingService.processAsync(scanId);
+      return;
+    }
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCommit() {
+            prescriptionScanProcessingService.processAsync(scanId);
+          }
+        });
+  }
+
+  private void enqueuePrescriptionScanImageCleanupAfterCommit(UUID scanId) {
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      prescriptionScanService.destroyImageIfReviewComplete(scanId);
+      return;
+    }
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCommit() {
+            prescriptionScanService.destroyImageIfReviewComplete(scanId);
+          }
+        });
+  }
+
+  private static PrescriptionScanUrlType parsePrescriptionScanUrlType(
+      Object value, String imageUrl) {
+    if (value != null) {
+      try {
+        return PrescriptionScanUrlType.valueOf(value.toString().trim().toUpperCase());
+      } catch (IllegalArgumentException ignored) {
+        // fall through
+      }
+    }
+    return isLocalDeviceAudioUrl(imageUrl)
+        ? PrescriptionScanUrlType.LOCAL
+        : PrescriptionScanUrlType.REMOTE;
+  }
+
+  private static PrescriptionScanProcessingStatus parsePrescriptionScanProcessingStatus(
+      Object value) {
+    if (value == null) {
+      return PrescriptionScanProcessingStatus.PENDING;
+    }
+    try {
+      return PrescriptionScanProcessingStatus.valueOf(value.toString().trim().toUpperCase());
+    } catch (IllegalArgumentException e) {
+      return PrescriptionScanProcessingStatus.PENDING;
+    }
+  }
+
+  private static PrescriptionScanFailureCode parsePrescriptionScanFailureCode(Object value) {
+    if (value == null || value.toString().isBlank()) {
+      return null;
+    }
+    try {
+      return PrescriptionScanFailureCode.valueOf(value.toString().trim().toUpperCase());
+    } catch (IllegalArgumentException e) {
+      return null;
     }
   }
 

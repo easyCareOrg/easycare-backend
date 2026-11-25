@@ -59,6 +59,21 @@ public class CloudinaryStorageService {
   }
 
   /**
+   * Uploads a prescription-scan image as an authenticated image asset and returns a stable
+   * Cloudinary reference (not a delivery URL). Images are ephemeral and destroyed after review.
+   */
+  public String uploadPrescriptionScanImage(MultipartFile file, UUID elderlyId, UUID scanId) {
+    return uploadAuthenticated(
+        file,
+        "image",
+        "prescription-scans/" + elderlyId,
+        scanId.toString(),
+        deriveFormatFromFilename(file != null ? file.getOriginalFilename() : null, "jpg"),
+        "El archivo de imagen es obligatorio",
+        "Error al subir la imagen del escaneo a Cloudinary");
+  }
+
+  /**
    * Best-effort delete of a Cloudinary asset. Returns {@code true} when Cloudinary accepted the
    * destroy call; swallows transport/API failures so chat soft-delete is never blocked.
    */

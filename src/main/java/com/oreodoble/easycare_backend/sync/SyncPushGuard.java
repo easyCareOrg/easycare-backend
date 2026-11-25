@@ -43,6 +43,8 @@ public class SyncPushGuard {
           "vital_signs",
           "handover_audios",
           "handover_extractions",
+          "prescription_scans",
+          "prescription_scan_items",
           "log_entries",
           "family_messages",
           "family_message_reads");
@@ -50,7 +52,14 @@ public class SyncPushGuard {
       Set.of("users", "elderlies", "caregiver_assignments", "care_alerts");
   private static final Set<String> OWNER_ONLY =
       Set.of(
-          "care_memberships", "care_shifts", "visits", "medications", "prescriptions", "routines");
+          "care_memberships",
+          "care_shifts",
+          "visits",
+          "medications",
+          "prescriptions",
+          "routines",
+          "prescription_scans",
+          "prescription_scan_items");
   private static final Set<String> ELDERLY_WRITABLE = Set.of("medication_logs");
   private final NamedParameterJdbcTemplate jdbc;
 
@@ -469,9 +478,22 @@ public class SyncPushGuard {
                 Objects.toString(existing.get("caregiver_id"), null))) throw notFound();
       }
     }
+    if (table.equals("prescription_scans")) {
+      UUID coordinatorId = uuid(record.get("coordinator_id"));
+      if (!coordinatorId.equals(principal.getId())) {
+        throw notFound();
+      }
+      if (existing != null
+          && !Objects.equals(
+              record.get("coordinator_id").toString(),
+              Objects.toString(existing.get("coordinator_id"), null))) {
+        throw notFound();
+      }
+    }
     relation(record, "medication_id", "medications", elderlyId, pending);
     relation(record, "prescription_id", "prescriptions", elderlyId, pending);
     relation(record, "routine_id", "routines", elderlyId, pending);
+    relation(record, "prescription_scan_id", "prescription_scans", elderlyId, pending);
   }
 
   /**
@@ -645,14 +667,22 @@ public class SyncPushGuard {
             "SELECT roles, status, deleted_at FROM care_memberships WHERE elderly_id=:elderly AND user_id=:actor",
             Map.of("elderly", elderlyId, "actor", userId));
 
-    if (!membershipRows.isEmpty()) {
-      Set<Role> activeRoles = EnumSet.noneOf(Role.class);
-      for (var row : membershipRows) {
-        if (row.get("deleted_at") == null
-            && "ACTIVE".equals(Objects.toString(row.get("status"), ""))) {
-          activeRoles.addAll(CareMembership.parseRoles(Objects.toString(row.get("roles"), "")));
-        }
+    // Soft-deleted rows must not block the legacy fallback: JPA repositories already hide them
+    // via @SQLRestriction, and ElderlyAccessService falls through to family_coordinator_id /
+    // caregiver_assignments when no live membership exists. Raw JDBC here used to keep those
+    // tombstones and return empty roles → 404 "Registro no encontrado en tu ámbito" on sync.
+    boolean hasLiveMembership = false;
+    Set<Role> activeRoles = EnumSet.noneOf(Role.class);
+    for (var row : membershipRows) {
+      if (row.get("deleted_at") != null) {
+        continue;
       }
+      hasLiveMembership = true;
+      if ("ACTIVE".equals(Objects.toString(row.get("status"), ""))) {
+        activeRoles.addAll(CareMembership.parseRoles(Objects.toString(row.get("roles"), "")));
+      }
+    }
+    if (hasLiveMembership) {
       return activeRoles;
     }
 
