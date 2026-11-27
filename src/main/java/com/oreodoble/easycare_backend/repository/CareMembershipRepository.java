@@ -26,18 +26,4 @@ public interface CareMembershipRepository extends JpaRepository<CareMembership, 
       """)
   List<CareMembership> findByElderlyIdAndStatusWithUser(
       @Param("elderlyId") UUID elderlyId, @Param("status") MembershipStatus status);
-
-  List<CareMembership> findByUserIdAndStatus(UUID userId, MembershipStatus status);
-
-  /**
-   * Busca incluso registros con deleted_at != null (ignorando @SQLRestriction) para evitar
-   * DataIntegrityViolationException sobre uk_care_memberships_elderly_user al reactivar o hacer
-   * upsert de membresías.
-   */
-  @Query(
-      value =
-          "SELECT * FROM care_memberships WHERE elderly_id = :elderlyId AND user_id = :userId LIMIT 1",
-      nativeQuery = true)
-  Optional<CareMembership> findAnyByElderlyIdAndUserIdIncludingDeleted(
-      @Param("elderlyId") UUID elderlyId, @Param("userId") UUID userId);
 }
