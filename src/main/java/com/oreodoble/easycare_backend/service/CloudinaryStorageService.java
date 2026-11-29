@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -20,6 +21,7 @@ import org.springframework.web.server.ResponseStatusException;
  * cloudinary:{resourceType}:{type}:{publicId}:{format}} instead of a raw {@code
  * https://res.cloudinary.com/...} URL.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class CloudinaryStorageService {
@@ -71,6 +73,27 @@ public class CloudinaryStorageService {
         deriveFormatFromFilename(file != null ? file.getOriginalFilename() : null, "jpg"),
         "El archivo de imagen es obligatorio",
         "Error al subir la imagen del escaneo a Cloudinary");
+  }
+
+  /**
+   * Uploads a logbook attachment (image or PDF) as an authenticated Cloudinary asset and returns a
+   * stable Cloudinary reference to persist in the database (not a delivery URL).
+   */
+  public String uploadLogbookAttachment(
+      MultipartFile file, UUID elderlyId, UUID attachmentId, String mimeType) {
+    boolean isPdf = "application/pdf".equalsIgnoreCase(mimeType);
+    String resourceType = isPdf ? "raw" : "image";
+    String publicId = isPdf ? attachmentId + ".pdf" : attachmentId.toString();
+    String fallbackFormat =
+        isPdf ? "pdf" : ("image/png".equalsIgnoreCase(mimeType) ? "png" : "jpg");
+    return uploadAuthenticated(
+        file,
+        resourceType,
+        "logbook-attachments/" + elderlyId,
+        publicId,
+        fallbackFormat,
+        "El archivo adjunto es obligatorio",
+        "Error al subir el archivo adjunto a Cloudinary");
   }
 
   /**
@@ -152,10 +175,12 @@ public class CloudinaryStorageService {
 
       return serializeRef(resourceType, type, resolvedPublicId, format);
     } catch (IOException e) {
+      log.error("Cloudinary upload IO error ({}/{}): {}", folder, publicId, e.getMessage(), e);
       throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, errorMessage, e);
     } catch (ResponseStatusException e) {
       throw e;
     } catch (RuntimeException e) {
+      log.error("Cloudinary upload error ({}/{}): {}", folder, publicId, e.getMessage(), e);
       throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, errorMessage, e);
     }
   }
@@ -184,14 +209,22 @@ public class CloudinaryStorageService {
 
     CloudinaryRef ref = parseRef(trimmed);
     try {
-      return cloudinary
-          .url()
-          .secure(true)
-          .resourceType(ref.resourceType())
-          .type(ref.type())
-          .format(ref.format())
-          .signed(true)
-          .generate(ref.publicId());
+      var urlBuilder =
+          cloudinary
+              .url()
+              .secure(true)
+              .resourceType(ref.resourceType())
+              .type(ref.type())
+              .signed(true);
+      boolean rawAlreadyHasExtension =
+          "raw".equals(ref.resourceType())
+              && ref.publicId()
+                  .toLowerCase(Locale.ROOT)
+                  .endsWith("." + ref.format().toLowerCase(Locale.ROOT));
+      if (!rawAlreadyHasExtension) {
+        urlBuilder.format(ref.format());
+      }
+      return urlBuilder.generate(ref.publicId());
     } catch (RuntimeException e) {
       throw new ResponseStatusException(
           HttpStatus.BAD_GATEWAY, "Error al firmar la URL de Cloudinary", e);

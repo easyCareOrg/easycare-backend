@@ -173,6 +173,32 @@ class ElderlyAccessServiceTest {
         .isEqualTo(HttpStatus.NOT_FOUND);
   }
 
+  @Test
+  void permiteSubidaDeAdjuntosACuidadorActivoYDeniegaACoordinadorSinRolCuidador() {
+    Elderly elderly = elderlyOf(UUID.randomUUID());
+    UUID caregiverId = UUID.randomUUID();
+    UUID coordinatorOnlyId = UUID.randomUUID();
+    CareMembership caregiverMembership =
+        membershipOf(elderly, caregiverId, MembershipStatus.ACTIVE, Set.of(Role.CAREGIVER));
+    CareMembership coordinatorMembership =
+        membershipOf(
+            elderly, coordinatorOnlyId, MembershipStatus.ACTIVE, Set.of(Role.FAMILY_COORDINATOR));
+
+    when(elderlyRepository.findById(elderly.getId())).thenReturn(Optional.of(elderly));
+    when(membershipRepository.findByElderlyIdAndUserIdAndStatus(
+            elderly.getId(), caregiverId, MembershipStatus.ACTIVE))
+        .thenReturn(Optional.of(caregiverMembership));
+    when(membershipRepository.findByElderlyIdAndUserIdAndStatus(
+            elderly.getId(), coordinatorOnlyId, MembershipStatus.ACTIVE))
+        .thenReturn(Optional.of(coordinatorMembership));
+
+    assertThat(service.findCaregiverAccessibleBy(elderly.getId(), caregiverId)).isSameAs(elderly);
+    assertThatThrownBy(() -> service.findCaregiverAccessibleBy(elderly.getId(), coordinatorOnlyId))
+        .isInstanceOf(ResponseStatusException.class)
+        .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+        .isEqualTo(HttpStatus.FORBIDDEN);
+  }
+
   private Elderly elderlyOf(UUID coordinatorId) {
     User coordinator = new User();
     coordinator.setId(coordinatorId);
