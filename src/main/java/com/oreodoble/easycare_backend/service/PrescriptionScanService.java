@@ -32,6 +32,12 @@ public class PrescriptionScanService {
 
   @Transactional
   public PrescriptionScanResponse uploadImage(UUID scanId, UUID userId, MultipartFile file) {
+    return uploadImage(scanId, userId, file, null);
+  }
+
+  @Transactional
+  public PrescriptionScanResponse uploadImage(
+      UUID scanId, UUID userId, MultipartFile file, String acceptLanguage) {
     PrescriptionScan scan = requireOwnedScan(scanId, userId);
 
     String cloudinaryRef =
@@ -45,12 +51,18 @@ public class PrescriptionScanService {
     scan.setFailureMessage(null);
     PrescriptionScan saved = prescriptionScanRepository.save(scan);
 
-    enqueueProcessingAfterCommit(saved.getId());
+    enqueueProcessingAfterCommit(
+        saved.getId(), SupportedLanguage.fromAcceptLanguage(acceptLanguage));
     return toClientResponse(saved);
   }
 
   @Transactional
   public PrescriptionScanResponse retry(UUID scanId, UUID userId) {
+    return retry(scanId, userId, null);
+  }
+
+  @Transactional
+  public PrescriptionScanResponse retry(UUID scanId, UUID userId, String acceptLanguage) {
     PrescriptionScan scan = requireOwnedScan(scanId, userId);
 
     if (scan.getProcessingStatus() != PrescriptionScanProcessingStatus.ERROR) {
@@ -69,7 +81,8 @@ public class PrescriptionScanService {
     scan.setFailureMessage(null);
     PrescriptionScan saved = prescriptionScanRepository.save(scan);
 
-    enqueueProcessingAfterCommit(saved.getId());
+    enqueueProcessingAfterCommit(
+        saved.getId(), SupportedLanguage.fromAcceptLanguage(acceptLanguage));
     return toClientResponse(saved);
   }
 
@@ -157,18 +170,25 @@ public class PrescriptionScanService {
     return scan;
   }
 
-  private void enqueueProcessingAfterCommit(UUID scanId) {
+  private void enqueueProcessingAfterCommit(UUID scanId, SupportedLanguage language) {
+    Runnable trigger =
+        () -> {
+          prescriptionScanSseService.publishStatusUpdate(scanId);
+          if (language == null) {
+            prescriptionScanProcessingService.processAsync(scanId);
+          } else {
+            prescriptionScanProcessingService.processAsync(scanId, language);
+          }
+        };
     if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-      prescriptionScanSseService.publishStatusUpdate(scanId);
-      prescriptionScanProcessingService.processAsync(scanId);
+      trigger.run();
       return;
     }
     TransactionSynchronizationManager.registerSynchronization(
         new TransactionSynchronization() {
           @Override
           public void afterCommit() {
-            prescriptionScanSseService.publishStatusUpdate(scanId);
-            prescriptionScanProcessingService.processAsync(scanId);
+            trigger.run();
           }
         });
   }

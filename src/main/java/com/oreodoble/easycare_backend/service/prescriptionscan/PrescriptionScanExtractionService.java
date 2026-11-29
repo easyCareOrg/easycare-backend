@@ -10,6 +10,7 @@ import com.oreodoble.easycare_backend.repository.MedicationRepository;
 import com.oreodoble.easycare_backend.repository.PrescriptionRepository;
 import com.oreodoble.easycare_backend.repository.PrescriptionScanItemRepository;
 import com.oreodoble.easycare_backend.service.GroqVisionClient;
+import com.oreodoble.easycare_backend.service.SupportedLanguage;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,8 +25,8 @@ public class PrescriptionScanExtractionService {
   static final String SYSTEM_PROMPT =
       """
       Eres un asistente de apoyo administrativo para digitalizar hojas de tratamiento \
-      o recetas médicas en papel (España). NO eres un dispositivo sanitario: no calcules \
-      dosis, no detectes interacciones y no des consejos clínicos.
+      o recetas médicas en papel (en español, catalán o inglés). NO eres un dispositivo sanitario: \
+      no calcules dosis, no detectes interacciones y no des consejos clínicos.
 
       Extrae SOLO lo que se lea con claridad en la imagen. Si un dato no aparece o no es \
       legible con certeza, usa null (nunca inventes).
@@ -51,12 +52,20 @@ public class PrescriptionScanExtractionService {
       }
 
       Reglas:
-      - Detecta y separa TODOS los medicamentos visibles en la misma hoja.
-      - format: comprimido/pastilla→PILL; jarabe/líquido→LIQUID; inyección→INJECTION; gotas→DROPS.
-      - frequencyHours: intervalo en horas (p.ej. cada 8 h → 8). Si solo dice "1-0-1" u otro \
-        esquema sin horas claras, deja frequencyHours null e incluye el texto en instructions.
+      - Detecta y separa TODOS los medicamentos visibles en la misma hoja (pueden estar en español, \
+        catalán o inglés).
+      - format: comprimido/pastilla/cápsula/comprimit/càpsula/tablet/pill/capsule→PILL; \
+        jarabe/líquido/solución/xarop/líquid/syrup/liquid/solution→LIQUID; \
+        inyección/inyectable/injecció/injection→INJECTION; \
+        gotas/colirio/gotes/col·liri/drops→DROPS.
+      - frequencyHours: intervalo en horas (p.ej. cada 8 h / cada 8 hores / every 8 hours → 8). \
+        Si solo dice "1-0-1" u otro esquema sin horas claras, deja frequencyHours null e incluye \
+        el texto en instructions.
       - intakeTime: solo si hay una hora ancla explícita; si no, null.
-      - via (vía de administración oral/tópica/etc.) opcional; el sistema la volcará a instructions.
+      - via (vía de administración: oral/tópica/topical/etc.) opcional; el sistema la volcará a instructions.
+      - Idioma de salida: redacta "instructions" y "via" en el idioma de salida solicitado si se indica; \
+        si no se especifica, mantén el idioma original del documento. Conserva el nombre comercial \
+        del medicamento ("name") tal como aparece en la receta.
       - Si la imagen está borrosa, cortada o no contiene medicación reconocible, devuelve \
         {"medications":[]}.
       """;
@@ -78,8 +87,26 @@ public class PrescriptionScanExtractionService {
    * pre-Groq transaction start) and no DB connection is held during the HTTP call.
    */
   public List<PrescriptionScanMedicationDraft> extractDrafts(String imageDeliveryUrl) {
-    String rawJson = groqVisionClient.extractJson(SYSTEM_PROMPT, USER_PROMPT, imageDeliveryUrl);
-    return normalizer.parseMedications(rawJson);
+    return extractDrafts(imageDeliveryUrl, null);
+  }
+
+  public List<PrescriptionScanMedicationDraft> extractDrafts(
+      String imageDeliveryUrl, SupportedLanguage language) {
+    String userPrompt = buildUserPrompt(language);
+    String rawJson = groqVisionClient.extractJson(SYSTEM_PROMPT, userPrompt, imageDeliveryUrl);
+    return normalizer.parseMedications(rawJson, language);
+  }
+
+  private static String buildUserPrompt(SupportedLanguage language) {
+    if (language == null) {
+      return USER_PROMPT;
+    }
+    return USER_PROMPT
+        + " Idioma de salida para instructions y via: "
+        + language.promptName()
+        + " ("
+        + language.code()
+        + ").";
   }
 
   /**

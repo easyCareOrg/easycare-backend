@@ -6,6 +6,7 @@ import com.oreodoble.easycare_backend.model.DailyTask;
 import com.oreodoble.easycare_backend.model.Prescription;
 import com.oreodoble.easycare_backend.model.enums.HandoverExtractionType;
 import com.oreodoble.easycare_backend.service.GroqChatClient;
+import com.oreodoble.easycare_backend.service.SupportedLanguage;
 import java.util.Locale;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,10 +20,11 @@ public class HandoverExtractionLlmService {
   private static final String SYSTEM_PROMPT =
       """
       Eres un asistente clínico de traspaso de turno (handover) para cuidadores.
+      La transcripción y el catálogo pueden estar en español, catalán o inglés (o mezclados).
       Extraes SOLO hechos mencionados en la transcripción.
       Responde ÚNICAMENTE con JSON válido con esta forma:
       {
-        "summary": "resumen breve en español",
+        "summary": "resumen breve en el idioma de salida indicado (o en el mismo idioma que la transcripción si no se indica)",
         "items": [
           {
             "type": "TASK|INCIDENT|MEDICATION_LOG|VITAL_SIGN",
@@ -44,13 +46,17 @@ public class HandoverExtractionLlmService {
             "valueSecondary": 0,
             "unit": "opcional",
             "measuredAt": "ISO-8601 opcional",
-            "sourceExcerpt": "fragmento corto",
+            "sourceExcerpt": "fragmento corto literal de la transcripción",
             "confidence": 0.0
           }
         ]
       }
       Reglas:
-      - TASK: solo tareas del catálogo (usa dailyTaskId). No inventes tareas nuevas.
+      - Idioma de salida: redacta "summary" y los campos de texto libre ("notes", "description", "reason") \
+        en el idioma de salida solicitado; si no se especifica ninguno, usa el mismo idioma de la transcripción \
+        (español, catalán o inglés). Mantén "sourceExcerpt" literal tal como aparece en la transcripción.
+      - TASK: solo tareas del catálogo (usa dailyTaskId). Empareja por significado aunque el idioma del audio \
+        difiera del título de la tarea. No inventes tareas nuevas.
         Si el audio dice que se hizo una tarea PENDING, extráela igual (luego se confirmará como completada).
         No omitas una tarea solo porque ya existe en el catálogo: existir es el punto de partida.
       - MEDICATION_LOG: solo medicación del catálogo (usa prescriptionId). No inventes medicamentos.
@@ -63,15 +69,32 @@ public class HandoverExtractionLlmService {
   private final HandoverExtractionRegistry registry;
 
   public HandoverExtractionResult extract(String transcription, HandoverCareContext context) {
-    String userPrompt = buildUserPrompt(transcription, context);
+    return extract(transcription, context, null);
+  }
+
+  public HandoverExtractionResult extract(
+      String transcription, HandoverCareContext context, SupportedLanguage language) {
+    String userPrompt = buildUserPrompt(transcription, context, language);
     String raw = groqChatClient.chatJson(SYSTEM_PROMPT, userPrompt);
     return parseResponse(raw, context);
   }
 
-  private String buildUserPrompt(String transcription, HandoverCareContext context) {
+  private String buildUserPrompt(
+      String transcription, HandoverCareContext context, SupportedLanguage language) {
     StringBuilder sb = new StringBuilder();
-    sb.append("Día del traspaso: ").append(context.day()).append("\n\n");
-    sb.append("Transcripción:\n").append(transcription == null ? "" : transcription).append("\n\n");
+    sb.append("Día del traspaso: ").append(context.day()).append("\n");
+    if (language != null) {
+      sb.append("Idioma de salida requerido: ")
+          .append(language.promptName())
+          .append(" (")
+          .append(language.code())
+          .append(")\n");
+    } else {
+      sb.append("Idioma de salida requerido: el mismo idioma que la transcripción (es/ca/en)\n");
+    }
+    sb.append("\nTranscripción:\n")
+        .append(transcription == null ? "" : transcription)
+        .append("\n\n");
 
     sb.append("Catálogo de tareas del día (usa estos IDs):\n");
     if (context.tasks().isEmpty()) {

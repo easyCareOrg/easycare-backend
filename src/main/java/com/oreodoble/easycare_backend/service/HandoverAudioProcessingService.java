@@ -25,6 +25,11 @@ public class HandoverAudioProcessingService {
 
   @Async
   public void processAsync(UUID handoverAudioId) {
+    processAsync(handoverAudioId, null);
+  }
+
+  @Async
+  public void processAsync(UUID handoverAudioId, SupportedLanguage language) {
     try {
       String storedAudioUrl =
           transactionTemplate.execute(
@@ -67,7 +72,7 @@ public class HandoverAudioProcessingService {
 
       handoverAudioSseService.publishStatusUpdate(handoverAudioId);
 
-      runExtractionWithRetry(handoverAudioId);
+      runExtractionWithRetry(handoverAudioId, language);
 
       transactionTemplate.executeWithoutResult(
           status -> {
@@ -100,7 +105,7 @@ public class HandoverAudioProcessingService {
     }
   }
 
-  private void runExtractionWithRetry(UUID handoverAudioId) {
+  private void runExtractionWithRetry(UUID handoverAudioId, SupportedLanguage language) {
     int attempts = 0;
     Exception last = null;
     while (attempts < 2) {
@@ -115,7 +120,7 @@ public class HandoverAudioProcessingService {
                           () ->
                               new IllegalStateException(
                                   "Handover audio no encontrado: " + handoverAudioId));
-              handoverExtractionService.extractAndPersist(audio);
+              handoverExtractionService.extractAndPersist(audio, language);
               handoverAudioRepository.save(audio);
             });
         return;

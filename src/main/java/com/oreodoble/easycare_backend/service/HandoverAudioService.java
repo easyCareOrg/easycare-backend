@@ -30,6 +30,12 @@ public class HandoverAudioService {
 
   @Transactional
   public HandoverAudioResponse uploadAudio(UUID handoverAudioId, UUID userId, MultipartFile file) {
+    return uploadAudio(handoverAudioId, userId, file, null);
+  }
+
+  @Transactional
+  public HandoverAudioResponse uploadAudio(
+      UUID handoverAudioId, UUID userId, MultipartFile file, String acceptLanguage) {
     HandoverAudio audio =
         handoverAudioRepository
             .findById(handoverAudioId)
@@ -49,7 +55,8 @@ public class HandoverAudioService {
     audio.setProcessingStatus(AudioProcessingStatus.UPLOADED);
     HandoverAudio saved = handoverAudioRepository.save(audio);
 
-    enqueueProcessingAfterCommit(saved.getId());
+    SupportedLanguage language = SupportedLanguage.fromAcceptLanguage(acceptLanguage);
+    enqueueProcessingAfterCommit(saved.getId(), language);
     return toClientResponse(saved);
   }
 
@@ -86,10 +93,10 @@ public class HandoverAudioService {
         mapped.updatedAt());
   }
 
-  private void enqueueProcessingAfterCommit(UUID handoverAudioId) {
+  private void enqueueProcessingAfterCommit(UUID handoverAudioId, SupportedLanguage language) {
     if (!TransactionSynchronizationManager.isSynchronizationActive()) {
       handoverAudioSseService.publishStatusUpdate(handoverAudioId);
-      handoverAudioProcessingService.processAsync(handoverAudioId);
+      handoverAudioProcessingService.processAsync(handoverAudioId, language);
       return;
     }
     TransactionSynchronizationManager.registerSynchronization(
@@ -97,7 +104,7 @@ public class HandoverAudioService {
           @Override
           public void afterCommit() {
             handoverAudioSseService.publishStatusUpdate(handoverAudioId);
-            handoverAudioProcessingService.processAsync(handoverAudioId);
+            handoverAudioProcessingService.processAsync(handoverAudioId, language);
           }
         });
   }

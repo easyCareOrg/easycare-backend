@@ -14,6 +14,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
@@ -32,14 +33,18 @@ public class PrescriptionScanController {
   public ApiResponse<PrescriptionScanResponse> uploadImage(
       @PathVariable UUID id,
       @AuthenticationPrincipal UserPrincipal principal,
-      @RequestPart("file") MultipartFile file) {
-    return ApiResponse.ok(prescriptionScanService.uploadImage(id, principal.getId(), file));
+      @RequestPart("file") MultipartFile file,
+      @RequestHeader(value = HttpHeaders.ACCEPT_LANGUAGE, required = false) String acceptLanguage) {
+    return ApiResponse.ok(
+        prescriptionScanService.uploadImage(id, principal.getId(), file, acceptLanguage));
   }
 
   @PostMapping("/{id}/retry")
   public ApiResponse<PrescriptionScanResponse> retry(
-      @PathVariable UUID id, @AuthenticationPrincipal UserPrincipal principal) {
-    return ApiResponse.ok(prescriptionScanService.retry(id, principal.getId()));
+      @PathVariable UUID id,
+      @AuthenticationPrincipal UserPrincipal principal,
+      @RequestHeader(value = HttpHeaders.ACCEPT_LANGUAGE, required = false) String acceptLanguage) {
+    return ApiResponse.ok(prescriptionScanService.retry(id, principal.getId(), acceptLanguage));
   }
 
   @PostMapping("/{id}/discard")

@@ -15,6 +15,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
@@ -33,8 +34,10 @@ public class HandoverAudioController {
   public ApiResponse<HandoverAudioResponse> uploadAudio(
       @PathVariable UUID id,
       @AuthenticationPrincipal UserPrincipal principal,
-      @RequestPart("file") MultipartFile file) {
-    return ApiResponse.ok(handoverAudioService.uploadAudio(id, principal.getId(), file));
+      @RequestPart("file") MultipartFile file,
+      @RequestHeader(value = HttpHeaders.ACCEPT_LANGUAGE, required = false) String acceptLanguage) {
+    return ApiResponse.ok(
+        handoverAudioService.uploadAudio(id, principal.getId(), file, acceptLanguage));
   }
 
   @GetMapping("/{id}/playback-url")
