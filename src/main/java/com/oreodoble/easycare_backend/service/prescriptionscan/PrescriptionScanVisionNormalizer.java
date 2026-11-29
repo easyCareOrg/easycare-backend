@@ -3,6 +3,7 @@ package com.oreodoble.easycare_backend.service.prescriptionscan;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oreodoble.easycare_backend.model.enums.MedicationFormat;
+import com.oreodoble.easycare_backend.service.SupportedLanguage;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
@@ -32,6 +33,11 @@ public class PrescriptionScanVisionNormalizer {
   private final ObjectMapper objectMapper;
 
   public List<PrescriptionScanMedicationDraft> parseMedications(String rawJson) {
+    return parseMedications(rawJson, null);
+  }
+
+  public List<PrescriptionScanMedicationDraft> parseMedications(
+      String rawJson, SupportedLanguage language) {
     if (rawJson == null || rawJson.isBlank()) {
       return List.of();
     }
@@ -41,14 +47,14 @@ public class PrescriptionScanVisionNormalizer {
       if (!meds.isArray()) {
         // Allow a single medication object at root
         if (root.has("name") || root.has("doseAmount")) {
-          PrescriptionScanMedicationDraft one = normalizeNode(root);
+          PrescriptionScanMedicationDraft one = normalizeNode(root, language);
           return one == null ? List.of() : List.of(one);
         }
         return List.of();
       }
       List<PrescriptionScanMedicationDraft> out = new ArrayList<>();
       for (JsonNode node : meds) {
-        PrescriptionScanMedicationDraft draft = normalizeNode(node);
+        PrescriptionScanMedicationDraft draft = normalizeNode(node, language);
         if (draft != null) {
           out.add(draft);
         }
@@ -59,7 +65,7 @@ public class PrescriptionScanVisionNormalizer {
     }
   }
 
-  private PrescriptionScanMedicationDraft normalizeNode(JsonNode node) {
+  private PrescriptionScanMedicationDraft normalizeNode(JsonNode node, SupportedLanguage language) {
     if (node == null || node.isNull()) {
       return null;
     }
@@ -87,7 +93,9 @@ public class PrescriptionScanVisionNormalizer {
       via = blankToNull(text(node, "route"));
     }
     if (via != null) {
-      instructions = instructions == null ? "Vía: " + via : instructions + " | Vía: " + via;
+      String routeLabel = routeLabel(language);
+      instructions =
+          instructions == null ? routeLabel + via : instructions + " | " + routeLabel + via;
     }
     Float confidence = parseFloat(node.get("confidence"));
 
@@ -131,6 +139,16 @@ public class PrescriptionScanVisionNormalizer {
     return v.asText();
   }
 
+  private static String routeLabel(SupportedLanguage language) {
+    if (language == SupportedLanguage.EN) {
+      return "Route: ";
+    }
+    if (language == SupportedLanguage.CA) {
+      return "Via: ";
+    }
+    return "Vía: ";
+  }
+
   private static String blankToNull(String value) {
     if (value == null) {
       return null;
@@ -139,6 +157,11 @@ public class PrescriptionScanVisionNormalizer {
     if (trimmed.isEmpty()
         || "null".equalsIgnoreCase(trimmed)
         || "no detectado".equalsIgnoreCase(trimmed)
+        || "no detectat".equalsIgnoreCase(trimmed)
+        || "not detected".equalsIgnoreCase(trimmed)
+        || "desconocido".equalsIgnoreCase(trimmed)
+        || "desconegut".equalsIgnoreCase(trimmed)
+        || "none".equalsIgnoreCase(trimmed)
         || "n/a".equalsIgnoreCase(trimmed)
         || "unknown".equalsIgnoreCase(trimmed)) {
       return null;
@@ -152,14 +175,58 @@ public class PrescriptionScanVisionNormalizer {
       return null;
     }
     String upper = value.trim().toUpperCase(Locale.ROOT);
-    // Map common Spanish / OCR variants.
+    // Map common Spanish / Catalan / English OCR variants.
     upper =
         switch (upper) {
-          case "COMPRIMIDO", "COMPRIMIDOS", "PASTILLA", "PASTILLAS", "TABLETA", "TABLETAS" ->
+          case "COMPRIMIDO",
+                  "COMPRIMIDOS",
+                  "PASTILLA",
+                  "PASTILLAS",
+                  "TABLETA",
+                  "TABLETAS",
+                  "CAPSULA",
+                  "CÁPSULA",
+                  "CAPSULAS",
+                  "CÁPSULAS",
+                  "COMPRIMIT",
+                  "COMPRIMITS",
+                  "CÀPSULA",
+                  "CÀPSULES",
+                  "PILLS",
+                  "TABLET",
+                  "TABLETS",
+                  "CAPSULE",
+                  "CAPSULES",
+                  "CAPLET",
+                  "CAPLETS" ->
               "PILL";
-          case "JARABE", "SOLUCION", "SOLUCIÓN", "LIQUIDO", "LÍQUIDO" -> "LIQUID";
-          case "INYECCION", "INYECCIÓN", "INYECTABLE" -> "INJECTION";
-          case "GOTAS", "COLIRIO" -> "DROPS";
+          case "JARABE",
+                  "SOLUCION",
+                  "SOLUCIÓN",
+                  "LIQUIDO",
+                  "LÍQUIDO",
+                  "SUSPENSION",
+                  "SUSPENSIÓN",
+                  "XAROP",
+                  "SOLUCIO",
+                  "SOLUCIÓ",
+                  "LÍQUID",
+                  "SYRUP",
+                  "SOLUTION",
+                  "ORAL SOLUTION" ->
+              "LIQUID";
+          case "INYECCION",
+                  "INYECCIÓN",
+                  "INYECTABLE",
+                  "INJECCIO",
+                  "INJECCIÓ",
+                  "INJECTABLE",
+                  "INJECTABLES",
+                  "INJECTIONS",
+                  "SHOT" ->
+              "INJECTION";
+          case "GOTAS", "COLIRIO", "GOTES", "COL·LIRI", "DROP", "EYE DROPS", "ORAL DROPS" ->
+              "DROPS";
           default -> upper;
         };
     if (!VALID_FORMATS.contains(upper)) {

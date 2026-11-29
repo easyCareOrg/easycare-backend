@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oreodoble.easycare_backend.model.enums.MedicationFormat;
+import com.oreodoble.easycare_backend.service.SupportedLanguage;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -101,5 +102,64 @@ class PrescriptionScanVisionNormalizerTest {
     assertThat(d.doseUnit()).isNull();
     assertThat(d.frequencyHours()).isNull();
     assertThat(d.intakeTime()).isNull();
+  }
+
+  @Test
+  void parseMedications_supportsCatalanAndEnglishFormatsAndRouteLabels() {
+    String caJson =
+        """
+        {
+          "medications": [
+            {
+              "name": "Ibuprofèn",
+              "format": "comprimit",
+              "doseAmount": 1,
+              "doseUnit": "comprimit",
+              "via": "oral",
+              "instructions": "Amb menjar"
+            },
+            {
+              "name": "Jarabe Tos",
+              "format": "xarop",
+              "doseUnit": "no detectat"
+            }
+          ]
+        }
+        """;
+
+    List<PrescriptionScanMedicationDraft> caDrafts =
+        normalizer.parseMedications(caJson, SupportedLanguage.CA);
+    assertThat(caDrafts).hasSize(2);
+    assertThat(caDrafts.get(0).format()).isEqualTo(MedicationFormat.PILL);
+    assertThat(caDrafts.get(0).instructions()).isEqualTo("Amb menjar | Via: oral");
+    assertThat(caDrafts.get(1).format()).isEqualTo(MedicationFormat.LIQUID);
+    assertThat(caDrafts.get(1).doseUnit()).isNull();
+
+    String enJson =
+        """
+        {
+          "medications": [
+            {
+              "name": "Amoxicillin",
+              "format": "capsule",
+              "route": "oral",
+              "instructions": "After meals"
+            },
+            {
+              "name": "Tears",
+              "format": "eye drops",
+              "doseUnit": "not detected"
+            }
+          ]
+        }
+        """;
+
+    List<PrescriptionScanMedicationDraft> enDrafts =
+        normalizer.parseMedications(enJson, SupportedLanguage.EN);
+    assertThat(enDrafts).hasSize(2);
+    assertThat(enDrafts.get(0).format()).isEqualTo(MedicationFormat.PILL);
+    assertThat(enDrafts.get(0).instructions()).isEqualTo("After meals | Route: oral");
+    assertThat(enDrafts.get(1).format()).isEqualTo(MedicationFormat.DROPS);
+    assertThat(enDrafts.get(1).doseUnit()).isNull();
   }
 }

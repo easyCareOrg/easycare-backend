@@ -27,6 +27,11 @@ public class PrescriptionScanProcessingService {
 
   @Async
   public void processAsync(UUID scanId) {
+    processAsync(scanId, null);
+  }
+
+  @Async
+  public void processAsync(UUID scanId, SupportedLanguage language) {
     try {
       String storedImageUrl =
           transactionTemplate.execute(
@@ -65,7 +70,8 @@ public class PrescriptionScanProcessingService {
           });
       prescriptionScanSseService.publishStatusUpdate(scanId);
 
-      List<PrescriptionScanMedicationDraft> drafts = runExtractionWithRetry(scanId, deliveryUrl);
+      List<PrescriptionScanMedicationDraft> drafts =
+          runExtractionWithRetry(scanId, deliveryUrl, language);
 
       transactionTemplate.executeWithoutResult(
           status -> {
@@ -81,8 +87,7 @@ public class PrescriptionScanProcessingService {
               scan.setProcessingStatus(PrescriptionScanProcessingStatus.COMPLETED);
               if (itemCount == 0) {
                 scan.setFailureCode(PrescriptionScanFailureCode.UNREADABLE);
-                scan.setFailureMessage(
-                    "No se han podido leer medicamentos en la imagen. Prueba con una foto más nítida");
+                scan.setFailureMessage(unreadableMessage(language));
               } else {
                 scan.setFailureCode(null);
                 scan.setFailureMessage(null);
@@ -101,8 +106,7 @@ public class PrescriptionScanProcessingService {
                       scan -> {
                         scan.setProcessingStatus(PrescriptionScanProcessingStatus.ERROR);
                         scan.setFailureCode(PrescriptionScanFailureCode.GROQ_ERROR);
-                        scan.setFailureMessage(
-                            "No se pudo procesar la imagen. Puedes reintentarlo.");
+                        scan.setFailureMessage(groqErrorMessage(language));
                         prescriptionScanRepository.save(scan);
                       }));
       prescriptionScanSseService.publishStatusUpdate(scanId);
@@ -110,13 +114,16 @@ public class PrescriptionScanProcessingService {
   }
 
   private List<PrescriptionScanMedicationDraft> runExtractionWithRetry(
-      UUID scanId, String deliveryUrl) {
+      UUID scanId, String deliveryUrl, SupportedLanguage language) {
     int attempts = 0;
     Exception last = null;
     while (attempts < 2) {
       attempts++;
       try {
-        List<PrescriptionScanMedicationDraft> drafts = extractionService.extractDrafts(deliveryUrl);
+        List<PrescriptionScanMedicationDraft> drafts =
+            language == null
+                ? extractionService.extractDrafts(deliveryUrl)
+                : extractionService.extractDrafts(deliveryUrl, language);
         return drafts == null ? List.of() : drafts;
       } catch (Exception e) {
         last = e;
@@ -125,5 +132,25 @@ public class PrescriptionScanProcessingService {
     }
     throw new IllegalStateException(
         "Falló la extracción del escaneo tras reintentos: " + scanId, last);
+  }
+
+  private static String unreadableMessage(SupportedLanguage language) {
+    if (language == SupportedLanguage.CA) {
+      return "No s'han pogut llegir medicaments a la imatge. Prova amb una foto més nítida";
+    }
+    if (language == SupportedLanguage.EN) {
+      return "Could not read any medications from the image. Try a sharper photo";
+    }
+    return "No se han podido leer medicamentos en la imagen. Prueba con una foto más nítida";
+  }
+
+  private static String groqErrorMessage(SupportedLanguage language) {
+    if (language == SupportedLanguage.CA) {
+      return "No s'ha pogut processar la imatge. Pots tornar-ho a intentar.";
+    }
+    if (language == SupportedLanguage.EN) {
+      return "Could not process the image. You can try again.";
+    }
+    return "No se pudo procesar la imagen. Puedes reintentarlo.";
   }
 }

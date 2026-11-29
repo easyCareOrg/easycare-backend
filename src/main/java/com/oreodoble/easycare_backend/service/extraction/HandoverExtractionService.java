@@ -4,6 +4,7 @@ import com.oreodoble.easycare_backend.model.Elderly;
 import com.oreodoble.easycare_backend.model.HandoverAudio;
 import com.oreodoble.easycare_backend.model.HandoverExtraction;
 import com.oreodoble.easycare_backend.repository.HandoverExtractionRepository;
+import com.oreodoble.easycare_backend.service.SupportedLanguage;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -21,16 +22,23 @@ public class HandoverExtractionService {
   private final HandoverExtractionDeduper deduper;
   private final HandoverExtractionRepository extractionRepository;
 
+  @Transactional
+  public HandoverExtractionResult extractAndPersist(HandoverAudio audio) {
+    return extractAndPersist(audio, null);
+  }
+
   /**
    * Runs LLM extraction + two-pass dedupe and persists draft rows. Caller must already be in
    * EXTRACTING and have a transcription.
    */
   @Transactional
-  public HandoverExtractionResult extractAndPersist(HandoverAudio audio) {
+  public HandoverExtractionResult extractAndPersist(
+      HandoverAudio audio, SupportedLanguage language) {
     UUID elderlyId = audio.getElderly().getId();
     HandoverCareContext context = contextLoader.load(elderlyId, audio.getRecordedAt());
 
-    HandoverExtractionResult result = llmService.extract(audio.getTranscriptionText(), context);
+    HandoverExtractionResult result =
+        llmService.extract(audio.getTranscriptionText(), context, language);
 
     deduper.applyDeterministic(result.getItems(), context);
     deduper.applyLlmPass(result.getItems(), context);

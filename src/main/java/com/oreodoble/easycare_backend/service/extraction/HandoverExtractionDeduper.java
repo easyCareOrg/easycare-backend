@@ -24,6 +24,7 @@ public class HandoverExtractionDeduper {
   private static final String SYSTEM_PROMPT =
       """
       Comparas borradores de INCIDENT y VITAL_SIGN con registros ya existentes.
+      Los textos pueden estar en español, catalán o inglés (incluso mezclados): compara por significado.
       Responde SOLO JSON: {"duplicates":[{"index":0,"duplicateOfId":"uuid"}]}
       Marca duplicado solo si es claramente el mismo hecho ya registrado.
       No marques un borrador solo porque el tipo coincida; debe ser el mismo evento.
