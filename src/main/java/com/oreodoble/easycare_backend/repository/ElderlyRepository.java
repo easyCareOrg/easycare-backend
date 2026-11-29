@@ -12,8 +12,6 @@ import org.springframework.data.repository.query.Param;
 
 public interface ElderlyRepository extends JpaRepository<Elderly, UUID> {
 
-  List<Elderly> findAllByFamilyCoordinatorIdOrderByFirstNameAsc(UUID coordinatorId);
-
   @Query(
       """
       SELECT e FROM Elderly e

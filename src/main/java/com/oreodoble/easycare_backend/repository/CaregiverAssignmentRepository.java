@@ -8,8 +8,6 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface CaregiverAssignmentRepository extends JpaRepository<CaregiverAssignment, UUID> {
 
-  List<CaregiverAssignment> findByCaregiverIdAndStatus(UUID caregiverId, AssignmentStatus status);
-
   List<CaregiverAssignment> findByElderlyIdAndStatus(UUID elderlyId, AssignmentStatus status);
 
   boolean existsByElderlyIdAndCaregiverIdAndStatus(
