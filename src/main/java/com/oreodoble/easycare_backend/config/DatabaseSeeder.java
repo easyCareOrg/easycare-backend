@@ -8,6 +8,7 @@ import com.oreodoble.easycare_backend.model.Incident;
 import com.oreodoble.easycare_backend.model.LogEntry;
 import com.oreodoble.easycare_backend.model.Medication;
 import com.oreodoble.easycare_backend.model.MedicationLog;
+import com.oreodoble.easycare_backend.model.PantryItem;
 import com.oreodoble.easycare_backend.model.Prescription;
 import com.oreodoble.easycare_backend.model.Routine;
 import com.oreodoble.easycare_backend.model.User;
@@ -19,6 +20,7 @@ import com.oreodoble.easycare_backend.model.enums.IncidentSeverity;
 import com.oreodoble.easycare_backend.model.enums.IncidentType;
 import com.oreodoble.easycare_backend.model.enums.MedicationFormat;
 import com.oreodoble.easycare_backend.model.enums.MedicationLogStatus;
+import com.oreodoble.easycare_backend.model.enums.PantryItemStatus;
 import com.oreodoble.easycare_backend.model.enums.Role;
 import com.oreodoble.easycare_backend.model.enums.RoutineRecurrence;
 import com.oreodoble.easycare_backend.model.enums.TaskStatus;
@@ -1123,6 +1125,43 @@ public class DatabaseSeeder implements CommandLineRunner {
     seedIncidents(elderly, activeCaregivers, diabetic, now);
     seedLogEntries(elderly, activeCaregivers, now, today);
     seedHandovers(elderly, activeCaregivers, now, today);
+    seedPantryItems(elderly, activeCaregivers, now);
+  }
+
+  private void seedPantryItems(Elderly elderly, List<User> caregivers, LocalDateTime now) {
+    User coordinator = elderly.getFamilyCoordinator();
+    User buyer = caregivers.isEmpty() ? coordinator : caregivers.getFirst();
+    save(
+        PantryItem.builder()
+            .elderly(elderly)
+            .name("Pañales")
+            .note("Talla M, los de noche")
+            .quantity(new BigDecimal("2"))
+            .unit("package")
+            .brand("Dodot")
+            .status(PantryItemStatus.PENDING)
+            .addedBy(coordinator)
+            .build());
+    save(
+        PantryItem.builder()
+            .elderly(elderly)
+            .name("Leche sin lactosa")
+            .quantity(new BigDecimal("6"))
+            .unit("bottle")
+            .status(PantryItemStatus.PENDING)
+            .addedBy(buyer)
+            .build());
+    save(
+        PantryItem.builder()
+            .elderly(elderly)
+            .name("Yogures naturales")
+            .quantity(new BigDecimal("1.5"))
+            .unit("kg")
+            .status(PantryItemStatus.BOUGHT)
+            .addedBy(coordinator)
+            .boughtBy(buyer)
+            .boughtAt(now.minusDays(1))
+            .build());
   }
 
   // ---------------------------------------------------------------------------

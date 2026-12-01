@@ -34,6 +34,7 @@ public class SyncPushGuard {
           "care_memberships",
           "care_shifts",
           "visits",
+          "pantry_items",
           "medications",
           "prescriptions",
           "routines",
@@ -162,6 +163,7 @@ public class SyncPushGuard {
     validateCareMembershipCoordinatorInvariants(request, pending);
     validateCareShiftPayloads(pending);
     validateVisitPayloads(pending);
+    validatePantryPayloads(pending);
     return Set.copyOf(noopMedicationLogIds);
   }
 
@@ -805,6 +807,18 @@ public class SyncPushGuard {
     }
     for (var entry : upserts.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
       VisitFields.validate(entry.getValue());
+    }
+  }
+
+  private void validatePantryPayloads(Map<String, Map<String, Map<String, Object>>> pending) {
+    Map<String, Map<String, Object>> upserts = pending.get("pantry_items");
+    if (upserts == null) {
+      return;
+    }
+    for (var entry : upserts.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
+      Map<String, Object> existing = row("pantry_items", entry.getKey(), false);
+      boolean legacyNullQuantity = existing != null && existing.get("quantity") == null;
+      PantryItemFields.validate(entry.getValue(), legacyNullQuantity);
     }
   }
 

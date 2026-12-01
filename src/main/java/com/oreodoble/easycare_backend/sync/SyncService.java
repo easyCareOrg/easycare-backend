@@ -13,6 +13,7 @@ import com.oreodoble.easycare_backend.model.Incident;
 import com.oreodoble.easycare_backend.model.LogEntry;
 import com.oreodoble.easycare_backend.model.Medication;
 import com.oreodoble.easycare_backend.model.MedicationLog;
+import com.oreodoble.easycare_backend.model.PantryItem;
 import com.oreodoble.easycare_backend.model.Prescription;
 import com.oreodoble.easycare_backend.model.PrescriptionScan;
 import com.oreodoble.easycare_backend.model.PrescriptionScanItem;
@@ -29,6 +30,7 @@ import com.oreodoble.easycare_backend.model.enums.IncidentType;
 import com.oreodoble.easycare_backend.model.enums.MedicationFormat;
 import com.oreodoble.easycare_backend.model.enums.MedicationLogStatus;
 import com.oreodoble.easycare_backend.model.enums.MembershipStatus;
+import com.oreodoble.easycare_backend.model.enums.PantryItemStatus;
 import com.oreodoble.easycare_backend.model.enums.PrescriptionScanFailureCode;
 import com.oreodoble.easycare_backend.model.enums.PrescriptionScanItemStatus;
 import com.oreodoble.easycare_backend.model.enums.PrescriptionScanProcessingStatus;
@@ -52,6 +54,7 @@ import com.oreodoble.easycare_backend.sync.dto.TableChanges;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -81,6 +84,7 @@ public class SyncService {
           "care_memberships",
           "care_shifts",
           "visits",
+          "pantry_items",
           "medications",
           "prescriptions",
           "routines",
@@ -107,7 +111,8 @@ public class SyncService {
           "routines",
           "daily_tasks",
           "medication_logs",
-          "visits");
+          "visits",
+          "pantry_items");
 
   /** Placeholder stored instead of device {@code file://} paths during metadata sync. */
   private static final String LOCAL_AUDIO_PLACEHOLDER = "pending://local";
@@ -154,8 +159,10 @@ public class SyncService {
         continue;
       }
 
-      applyCreatesAndUpdates(table, tableChanges.getCreated(), noopMedicationLogs);
-      applyCreatesAndUpdates(table, tableChanges.getUpdated(), noopMedicationLogs);
+      applyCreatesAndUpdates(
+          table, tableChanges.getCreated(), noopMedicationLogs, principal.getId());
+      applyCreatesAndUpdates(
+          table, tableChanges.getUpdated(), noopMedicationLogs, principal.getId());
       applyDeletes(table, tableChanges.getDeleted());
     }
   }
@@ -519,6 +526,14 @@ public class SyncService {
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
               """;
+          case "pantry_items" ->
+              """
+              SELECT id, elderly_id, name, note, quantity, unit, brand, status, added_by, bought_by,
+                     bought_at, created_at, updated_at, deleted_at
+              FROM pantry_items
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
           case "medications" ->
               """
               SELECT id, elderly_id, name, active_ingredient, format, created_at, updated_at,
@@ -775,6 +790,22 @@ public class SyncService {
               "location",
               "attendee_id",
               "notes",
+              "created_at",
+              "updated_at",
+              "deleted_at");
+      case "pantry_items" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "name",
+              "note",
+              "quantity",
+              "unit",
+              "brand",
+              "status",
+              "added_by",
+              "bought_by",
+              "bought_at",
               "created_at",
               "updated_at",
               "deleted_at");
@@ -1058,6 +1089,18 @@ public class SyncService {
           record.put("notes", row.get("notes"));
         }
       }
+      case "pantry_items" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("name", row.get("name"));
+        record.put("note", row.get("note"));
+        record.put("quantity", row.get("quantity"));
+        record.put("unit", row.get("unit"));
+        record.put("brand", row.get("brand"));
+        record.put("status", row.get("status"));
+        record.put("added_by", SyncTimestamps.uuidToString(row.get("added_by")));
+        record.put("bought_by", SyncTimestamps.uuidToString(row.get("bought_by")));
+        record.put("bought_at", SyncTimestamps.toEpochMillisOrNull(row.get("bought_at")));
+      }
       case "medications" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
         record.put("name", row.get("name"));
@@ -1242,7 +1285,10 @@ public class SyncService {
   }
 
   private void applyCreatesAndUpdates(
-      String table, List<Map<String, Object>> records, Set<String> noopMedicationLogs) {
+      String table,
+      List<Map<String, Object>> records,
+      Set<String> noopMedicationLogs,
+      UUID actorId) {
     if (records == null || records.isEmpty()) {
       return;
     }
@@ -1252,7 +1298,7 @@ public class SyncService {
           && noopMedicationLogs.contains(Objects.toString(record.get("id"), ""))) {
         continue;
       }
-      upsertRecord(table, record);
+      upsertRecord(table, record, actorId);
     }
   }
 
@@ -1314,7 +1360,7 @@ public class SyncService {
         .executeUpdate();
   }
 
-  private void upsertRecord(String table, Map<String, Object> record) {
+  private void upsertRecord(String table, Map<String, Object> record, UUID actorId) {
     UUID id = SyncTimestamps.parseUuid(record.get("id"));
     if (id == null) {
       return;
@@ -1327,6 +1373,7 @@ public class SyncService {
       case "care_memberships" -> upsertCareMembership(id, record);
       case "care_shifts" -> upsertCareShift(id, record);
       case "visits" -> upsertVisit(id, record);
+      case "pantry_items" -> upsertPantryItem(id, record, actorId);
       case "medications" -> upsertMedication(id, record);
       case "prescriptions" -> upsertPrescription(id, record);
       case "routines" -> upsertRoutine(id, record);
@@ -1622,6 +1669,54 @@ public class SyncService {
     if (existing == null) {
       entityManager.persist(visit);
     }
+  }
+
+  private void upsertPantryItem(UUID id, Map<String, Object> record, UUID actorId) {
+    PantryItem existing = entityManager.find(PantryItem.class, id);
+    boolean legacyNullQuantity =
+        existing != null && existing.getQuantity() == null && record.get("quantity") == null;
+    PantryItemFields.validate(record, legacyNullQuantity);
+
+    PantryItem item = existing != null ? existing : new PantryItem();
+    if (existing == null) {
+      item.setId(id);
+      // El autor lo fija el servidor: el cliente no puede falsear added_by.
+      item.setAddedBy(entityManager.getReference(User.class, actorId));
+    }
+
+    PantryItemStatus status = PantryItemFields.parseStatus(record.get("status"));
+    item.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    item.setName(PantryItemFields.normalizeName(Objects.toString(record.get("name"), null)));
+    item.setNote(PantryItemFields.normalizeNote(Objects.toString(record.get("note"), null)));
+    item.setQuantity(
+        legacyNullQuantity ? null : PantryItemFields.normalizeQuantity(record.get("quantity")));
+    item.setUnit(PantryItemFields.normalizeUnit(Objects.toString(record.get("unit"), null)));
+    item.setBrand(PantryItemFields.normalizeBrand(Objects.toString(record.get("brand"), null)));
+    if (status == PantryItemStatus.BOUGHT) {
+      // Solo se sellan al pasar a BOUGHT; reenviar un producto ya tachado no cambia quién ni
+      // cuándo.
+      if (item.getStatus() != PantryItemStatus.BOUGHT || item.getBoughtAt() == null) {
+        item.setBoughtBy(entityManager.getReference(User.class, actorId));
+        item.setBoughtAt(currentDbUtcDateTime());
+      }
+    } else {
+      item.setBoughtBy(null);
+      item.setBoughtAt(null);
+    }
+    item.setStatus(status);
+    item.setDeletedAt(null);
+    if (existing == null) {
+      entityManager.persist(item);
+    }
+  }
+
+  private LocalDateTime currentDbUtcDateTime() {
+    LocalDateTime now =
+        jdbc.getJdbcTemplate()
+            .queryForObject("SELECT clock_timestamp() AT TIME ZONE 'UTC'", LocalDateTime.class);
+    return now != null ? now : LocalDateTime.now(ZoneOffset.UTC);
   }
 
   private void upsertMedication(UUID id, Map<String, Object> record) {
