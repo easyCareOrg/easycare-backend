@@ -1,10 +1,12 @@
 package com.oreodoble.easycare_backend.sync;
 
 import com.oreodoble.easycare_backend.model.CareMembership;
+import com.oreodoble.easycare_backend.model.enums.AttachmentEntryType;
 import com.oreodoble.easycare_backend.model.enums.MedicationLogStatus;
 import com.oreodoble.easycare_backend.model.enums.MembershipStatus;
 import com.oreodoble.easycare_backend.model.enums.Role;
 import com.oreodoble.easycare_backend.security.UserPrincipal;
+import com.oreodoble.easycare_backend.service.LogbookAttachmentService;
 import com.oreodoble.easycare_backend.sync.dto.PushRequest;
 import com.oreodoble.easycare_backend.sync.dto.TableChanges;
 import java.time.LocalDate;
@@ -42,6 +44,7 @@ public class SyncPushGuard {
           "medication_logs",
           "incidents",
           "vital_signs",
+          "logbook_attachments",
           "handover_audios",
           "handover_extractions",
           "prescription_scans",
@@ -492,6 +495,16 @@ public class SyncPushGuard {
         throw notFound();
       }
     }
+    if (table.equals("logbook_attachments")) {
+      if (!isCaregiver) {
+        throw new ResponseStatusException(
+            HttpStatus.FORBIDDEN,
+            "Solo los cuidadores activos pueden gestionar adjuntos en la bitácora.");
+      }
+      if (record != existing) {
+        validateLogbookAttachmentPayload(elderlyId, record, existing, pending);
+      }
+    }
     relation(record, "medication_id", "medications", elderlyId, pending);
     relation(record, "prescription_id", "prescriptions", elderlyId, pending);
     relation(record, "routine_id", "routines", elderlyId, pending);
@@ -789,6 +802,54 @@ public class SyncPushGuard {
 
   private record EffectiveMembership(
       String id, Set<Role> roles, MembershipStatus status, boolean deleted) {}
+
+  private void validateLogbookAttachmentPayload(
+      UUID elderlyId,
+      Map<String, Object> record,
+      Map<String, Object> existing,
+      Map<String, Map<String, Map<String, Object>>> pending) {
+    AttachmentEntryType entryType;
+    try {
+      entryType =
+          AttachmentEntryType.valueOf(
+              Objects.toString(record.get("entry_type"), "").trim().toUpperCase());
+    } catch (IllegalArgumentException ex) {
+      throw badRequest("entry_type de adjunto no válido.");
+    }
+
+    UUID entryId = uuid(record.get("entry_id"));
+    String parentTable = entryType == AttachmentEntryType.INCIDENT ? "incidents" : "vital_signs";
+    Map<String, Object> parent = referenced(parentTable, entryId, pending);
+    if (!elderlyId.equals(uuid(parent.get("elderly_id")))) {
+      throw notFound();
+    }
+
+    if (existing != null
+        && (!entryType.name().equalsIgnoreCase(Objects.toString(existing.get("entry_type"), ""))
+            || !entryId.equals(uuid(existing.get("entry_id"))))) {
+      throw badRequest("No se puede reasignar un archivo adjunto a otro registro.");
+    }
+
+    String fileName = Objects.toString(record.get("file_name"), "").trim();
+    if (fileName.isEmpty() || fileName.length() > 255) {
+      throw badRequest("file_name del archivo adjunto no válido.");
+    }
+
+    String normalizedMime =
+        LogbookAttachmentService.normalizeMimeType(Objects.toString(record.get("mime_type"), null));
+    if (normalizedMime == null) {
+      throw badRequest("Formato de archivo adjunto no permitido. Solo JPG, PNG y PDF.");
+    }
+
+    Object rawSize = record.get("file_size");
+    if (!(rawSize instanceof Number sizeNumber)) {
+      throw badRequest("file_size del archivo adjunto no válido.");
+    }
+    long fileSize = sizeNumber.longValue();
+    if (fileSize <= 0 || fileSize > LogbookAttachmentService.MAX_FILE_SIZE_BYTES) {
+      throw badRequest("El tamaño del archivo adjunto debe estar entre 1 byte y 5 MB.");
+    }
+  }
 
   private void validateCareShiftPayloads(Map<String, Map<String, Map<String, Object>>> pending) {
     Map<String, Map<String, Object>> upserts = pending.get("care_shifts");

@@ -11,6 +11,7 @@ import com.oreodoble.easycare_backend.model.HandoverAudio;
 import com.oreodoble.easycare_backend.model.HandoverExtraction;
 import com.oreodoble.easycare_backend.model.Incident;
 import com.oreodoble.easycare_backend.model.LogEntry;
+import com.oreodoble.easycare_backend.model.LogbookAttachment;
 import com.oreodoble.easycare_backend.model.Medication;
 import com.oreodoble.easycare_backend.model.MedicationLog;
 import com.oreodoble.easycare_backend.model.PantryItem;
@@ -22,6 +23,9 @@ import com.oreodoble.easycare_backend.model.User;
 import com.oreodoble.easycare_backend.model.Visit;
 import com.oreodoble.easycare_backend.model.VitalSign;
 import com.oreodoble.easycare_backend.model.enums.AssignmentStatus;
+import com.oreodoble.easycare_backend.model.enums.AttachmentEntryType;
+import com.oreodoble.easycare_backend.model.enums.AttachmentUploadStatus;
+import com.oreodoble.easycare_backend.model.enums.AttachmentUrlType;
 import com.oreodoble.easycare_backend.model.enums.AudioProcessingStatus;
 import com.oreodoble.easycare_backend.model.enums.AudioUrlType;
 import com.oreodoble.easycare_backend.model.enums.CareShiftAssignmentType;
@@ -46,6 +50,7 @@ import com.oreodoble.easycare_backend.service.CloudinaryStorageService;
 import com.oreodoble.easycare_backend.service.FamilyChatService;
 import com.oreodoble.easycare_backend.service.FamilyMessageMediaService;
 import com.oreodoble.easycare_backend.service.HandoverAudioProcessingService;
+import com.oreodoble.easycare_backend.service.LogbookAttachmentService;
 import com.oreodoble.easycare_backend.service.PrescriptionScanProcessingService;
 import com.oreodoble.easycare_backend.service.PrescriptionScanService;
 import com.oreodoble.easycare_backend.sync.dto.PullResponse;
@@ -92,6 +97,7 @@ public class SyncService {
           "medication_logs",
           "incidents",
           "vital_signs",
+          "logbook_attachments",
           "handover_audios",
           "handover_extractions",
           "prescription_scans",
@@ -126,6 +132,7 @@ public class SyncService {
   private final CloudinaryStorageService cloudinaryStorageService;
   private final CareAlertService careAlertService;
   private final FamilyChatService familyChatService;
+  private final LogbookAttachmentService logbookAttachmentService;
   private final SyncPushGuard pushGuard;
   private final NamedParameterJdbcTemplate jdbc;
 
@@ -593,6 +600,15 @@ public class SyncService {
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
               """;
+          case "logbook_attachments" ->
+              """
+              SELECT id, elderly_id, caregiver_id, entry_type, entry_id, file_name, mime_type,
+                     file_size, file_url, url_type, upload_status, created_at, updated_at,
+                     deleted_at
+              FROM logbook_attachments
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
           case "handover_audios" ->
               """
               SELECT id, elderly_id, caregiver_id, audio_url, url_type, processing_status,
@@ -904,6 +920,22 @@ public class SyncService {
               "created_at",
               "updated_at",
               "deleted_at");
+      case "logbook_attachments" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "caregiver_id",
+              "entry_type",
+              "entry_id",
+              "file_name",
+              "mime_type",
+              "file_size",
+              "file_url",
+              "url_type",
+              "upload_status",
+              "created_at",
+              "updated_at",
+              "deleted_at");
       case "handover_audios" ->
           List.of(
               "id",
@@ -1173,6 +1205,24 @@ public class SyncService {
         record.put("unit", row.get("unit"));
         record.put("measured_at", SyncTimestamps.toEpochMillisOrNull(row.get("measured_at")));
       }
+      case "logbook_attachments" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("entry_type", row.get("entry_type"));
+        record.put("entry_id", SyncTimestamps.uuidToString(row.get("entry_id")));
+        record.put("file_name", row.get("file_name"));
+        record.put("mime_type", row.get("mime_type"));
+        record.put("file_size", row.get("file_size"));
+        // Clients receive a signed delivery URL; DB keeps the stable Cloudinary ref.
+        Object storedFileUrl = row.get("file_url");
+        record.put(
+            "file_url",
+            storedFileUrl == null
+                ? null
+                : cloudinaryStorageService.toDeliveryUrlOrPassthrough(storedFileUrl.toString()));
+        record.put("url_type", row.get("url_type"));
+        record.put("upload_status", row.get("upload_status"));
+      }
       case "handover_audios" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
         record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
@@ -1321,6 +1371,26 @@ public class SyncService {
       familyChatService.destroyMediaBestEffort(id);
     }
 
+    if ("logbook_attachments".equals(table)) {
+      logbookAttachmentService.destroyAssetBestEffort(id);
+    }
+
+    if ("incidents".equals(table) || "vital_signs".equals(table)) {
+      AttachmentEntryType entryType =
+          "incidents".equals(table) ? AttachmentEntryType.INCIDENT : AttachmentEntryType.VITAL_SIGN;
+      logbookAttachmentService.destroyAssetsForParentBestEffort(entryType, id);
+      entityManager
+          .createNativeQuery(
+              """
+              UPDATE logbook_attachments
+              SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+              WHERE entry_type = :entryType AND entry_id = :id AND deleted_at IS NULL
+              """)
+          .setParameter("entryType", entryType.name())
+          .setParameter("id", id)
+          .executeUpdate();
+    }
+
     if ("prescription_scans".equals(table)) {
       prescriptionScanService.destroyImageBestEffort(id);
       entityManager
@@ -1381,6 +1451,7 @@ public class SyncService {
       case "medication_logs" -> upsertMedicationLog(id, record);
       case "incidents" -> upsertIncident(id, record);
       case "vital_signs" -> upsertVitalSign(id, record);
+      case "logbook_attachments" -> upsertLogbookAttachment(id, record);
       case "handover_audios" -> upsertHandoverAudio(id, record);
       case "handover_extractions" -> upsertHandoverExtraction(id, record);
       case "prescription_scans" -> upsertPrescriptionScan(id, record);
@@ -2355,6 +2426,107 @@ public class SyncService {
       return AudioProcessingStatus.valueOf(value.toString().trim().toUpperCase());
     } catch (IllegalArgumentException e) {
       return AudioProcessingStatus.PENDING;
+    }
+  }
+
+  private void upsertLogbookAttachment(UUID id, Map<String, Object> record) {
+    LogbookAttachment existing = entityManager.find(LogbookAttachment.class, id);
+    LogbookAttachment attachment = existing != null ? existing : new LogbookAttachment();
+    if (existing == null) {
+      attachment.setId(id);
+    }
+
+    attachment.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    attachment.setCaregiver(
+        entityManager.getReference(
+            User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
+    attachment.setEntryType(
+        AttachmentEntryType.valueOf(asString(record.get("entry_type")).trim().toUpperCase()));
+    attachment.setEntryId(SyncTimestamps.parseUuid(record.get("entry_id")));
+    attachment.setFileName(asString(record.get("file_name")).trim());
+    String normalizedMime =
+        LogbookAttachmentService.normalizeMimeType(asString(record.get("mime_type")));
+    attachment.setMimeType(
+        normalizedMime != null ? normalizedMime : asString(record.get("mime_type")));
+    attachment.setFileSize(((Number) record.get("file_size")).longValue());
+
+    String incomingUrl = asString(record.get("file_url"));
+    AttachmentUrlType incomingUrlType = parseAttachmentUrlType(record.get("url_type"), incomingUrl);
+    AttachmentUploadStatus incomingStatus =
+        parseAttachmentUploadStatus(record.get("upload_status"));
+    applyLogbookAttachmentUrlAndStatus(
+        attachment, existing, incomingUrl, incomingUrlType, incomingStatus);
+
+    attachment.setDeletedAt(null);
+    if (existing == null) {
+      entityManager.persist(attachment);
+    }
+  }
+
+  private static void applyLogbookAttachmentUrlAndStatus(
+      LogbookAttachment attachment,
+      LogbookAttachment existing,
+      String incomingUrl,
+      AttachmentUrlType incomingUrlType,
+      AttachmentUploadStatus incomingStatus) {
+    boolean serverHasRemote =
+        existing != null
+            && existing.getUrlType() == AttachmentUrlType.REMOTE
+            && existing.getFileUrl() != null
+            && !isLocalDeviceAudioUrl(existing.getFileUrl());
+
+    if (serverHasRemote) {
+      attachment.setFileUrl(existing.getFileUrl());
+      attachment.setUrlType(AttachmentUrlType.REMOTE);
+      attachment.setUploadStatus(AttachmentUploadStatus.UPLOADED);
+      return;
+    }
+
+    if (incomingUrlType == AttachmentUrlType.LOCAL
+        || isLocalDeviceAudioUrl(incomingUrl)
+        || (incomingUrl != null && looksLikeSignedOrPublicHttpUrl(incomingUrl))) {
+      attachment.setFileUrl(LOCAL_IMAGE_PLACEHOLDER);
+      attachment.setUrlType(AttachmentUrlType.LOCAL);
+      attachment.setUploadStatus(
+          incomingStatus == AttachmentUploadStatus.ERROR
+              ? AttachmentUploadStatus.ERROR
+              : AttachmentUploadStatus.PENDING);
+      return;
+    }
+
+    if (incomingUrl != null && CloudinaryStorageService.isCloudinaryRef(incomingUrl)) {
+      attachment.setFileUrl(incomingUrl);
+      attachment.setUrlType(AttachmentUrlType.REMOTE);
+      attachment.setUploadStatus(AttachmentUploadStatus.UPLOADED);
+      return;
+    }
+
+    attachment.setFileUrl(LOCAL_IMAGE_PLACEHOLDER);
+    attachment.setUrlType(AttachmentUrlType.LOCAL);
+    attachment.setUploadStatus(AttachmentUploadStatus.PENDING);
+  }
+
+  private static AttachmentUrlType parseAttachmentUrlType(Object value, String fileUrl) {
+    if (value != null) {
+      try {
+        return AttachmentUrlType.valueOf(value.toString().trim().toUpperCase());
+      } catch (IllegalArgumentException ignored) {
+        // fall through
+      }
+    }
+    return isLocalDeviceAudioUrl(fileUrl) ? AttachmentUrlType.LOCAL : AttachmentUrlType.REMOTE;
+  }
+
+  private static AttachmentUploadStatus parseAttachmentUploadStatus(Object value) {
+    if (value == null) {
+      return AttachmentUploadStatus.PENDING;
+    }
+    try {
+      return AttachmentUploadStatus.valueOf(value.toString().trim().toUpperCase());
+    } catch (IllegalArgumentException ex) {
+      return AttachmentUploadStatus.PENDING;
     }
   }
 

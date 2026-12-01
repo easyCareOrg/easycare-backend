@@ -88,6 +88,45 @@ public class ElderlyAccessService {
         .orElse(false);
   }
 
+  /** Requires an active CAREGIVER role in the care circle (including dual-role members). */
+  public Elderly findCaregiverAccessibleBy(UUID elderlyId, UUID userId) {
+    Elderly elderly = elderlyRepository.findById(elderlyId).orElseThrow(this::notFound);
+
+    if (membershipRepository != null) {
+      Optional<CareMembership> membershipOpt =
+          membershipRepository.findByElderlyIdAndUserIdAndStatus(
+              elderlyId, userId, MembershipStatus.ACTIVE);
+      if (membershipOpt.isPresent()) {
+        CareMembership membership = membershipOpt.get();
+        if (membership.hasRole(Role.CAREGIVER)) {
+          return elderly;
+        }
+        if (membership.hasRole(Role.FAMILY_COORDINATOR)) {
+          throw new ResponseStatusException(
+              HttpStatus.FORBIDDEN,
+              "Solo los cuidadores activos pueden subir adjuntos a la bitácora");
+        }
+        throw notFound();
+      }
+      if (membershipRepository.findByElderlyIdAndUserId(elderlyId, userId).isPresent()) {
+        throw notFound();
+      }
+    }
+
+    if (assignmentRepository != null
+        && assignmentRepository.existsByElderlyIdAndCaregiverIdAndStatus(
+            elderlyId, userId, AssignmentStatus.ACTIVE)) {
+      return elderly;
+    }
+    if (elderly.getFamilyCoordinator() != null
+        && elderly.getFamilyCoordinator().getId() != null
+        && elderly.getFamilyCoordinator().getId().equals(userId)) {
+      throw new ResponseStatusException(
+          HttpStatus.FORBIDDEN, "Solo los cuidadores activos pueden subir adjuntos a la bitácora");
+    }
+    throw notFound();
+  }
+
   private Elderly requireCoordinator(Optional<Elderly> elderlyOpt, UUID userId) {
     Elderly elderly = elderlyOpt.orElseThrow(this::notFound);
 
