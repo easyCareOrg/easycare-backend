@@ -226,10 +226,12 @@ class CustomVitalSyncIntegrationTest {
     long cursor = pullTimestamp(caregiver1Token);
 
     // Predefined name rejected
-    String predefined =
-        customVitalPushBody(
-            cursor, UUID.randomUUID(), elderlyA, caregiver1.getId(), "Tensión arterial", "mmHg");
-    assertThat(post("/api/sync/push", caregiver1Token, predefined).statusCode()).isEqualTo(400);
+    for (String reservedName : List.of("Tensión arterial", "Peso", "Pes", "Weight")) {
+      String predefined =
+          customVitalPushBody(
+              cursor, UUID.randomUUID(), elderlyA, caregiver1.getId(), reservedName, "kg");
+      assertThat(post("/api/sync/push", caregiver1Token, predefined).statusCode()).isEqualTo(400);
+    }
 
     // Pure family coordinator cannot create custom vital types (403)
     String asCoordinator =
@@ -319,6 +321,96 @@ class CustomVitalSyncIntegrationTest {
         mutateVital.replace("\"value_primary\": 99.0", "\"value_primary\": 92.5");
     assertThat(post("/api/sync/push", caregiver1Token, identicalReplay).statusCode())
         .isEqualTo(200);
+
+    // Deleting a custom vital reading or custom vital type is rejected (400) and preserved in DB.
+    String deleteCustomVital =
+        """
+        {
+          "lastPulledAt": %d,
+          "changes": {
+            "vital_signs": {
+              "deleted": ["%s"]
+            }
+          }
+        }
+        """
+            .formatted(pullTimestamp(caregiver1Token), vitalId);
+    assertThat(post("/api/sync/push", caregiver1Token, deleteCustomVital).statusCode())
+        .isEqualTo(400);
+    Integer activeCustomVital =
+        jdbc.queryForObject(
+            "SELECT count(*) FROM vital_signs WHERE id = :id AND deleted_at IS NULL",
+            Map.of("id", vitalId),
+            Integer.class);
+    assertThat(activeCustomVital).isEqualTo(1);
+
+    String deleteCustomType =
+        """
+        {
+          "lastPulledAt": %d,
+          "changes": {
+            "custom_vital_types": {
+              "deleted": ["%s"]
+            }
+          }
+        }
+        """
+            .formatted(pullTimestamp(caregiver1Token), customTypeId);
+    assertThat(post("/api/sync/push", caregiver1Token, deleteCustomType).statusCode())
+        .isEqualTo(400);
+    Integer activeCustomType =
+        jdbc.queryForObject(
+            "SELECT count(*) FROM custom_vital_types WHERE id = :id AND deleted_at IS NULL",
+            Map.of("id", customTypeId),
+            Integer.class);
+    assertThat(activeCustomType).isEqualTo(1);
+
+    // Predefined vital reading deletion is also rejected (400) and preserved in DB.
+    UUID glucoseVitalId = UUID.randomUUID();
+    String createGlucoseVital =
+        """
+        {
+          "lastPulledAt": %d,
+          "changes": {
+            "vital_signs": {
+              "created": [{
+                "id": "%s",
+                "elderly_id": "%s",
+                "caregiver_id": "%s",
+                "type": "GLUCOSE",
+                "value_primary": 102.0,
+                "value_secondary": null,
+                "unit": "mg/dL",
+                "measured_at": 1700000010000
+              }]
+            }
+          }
+        }
+        """
+            .formatted(pullTimestamp(caregiver1Token), glucoseVitalId, elderlyA, caregiver1.getId());
+    assertThat(post("/api/sync/push", caregiver1Token, createGlucoseVital).statusCode())
+        .isEqualTo(200);
+
+    String deleteGlucoseVital =
+        """
+        {
+          "lastPulledAt": %d,
+          "changes": {
+            "vital_signs": {
+              "deleted": ["%s"]
+            }
+          }
+        }
+        """
+            .formatted(pullTimestamp(caregiver1Token), glucoseVitalId);
+    assertThat(post("/api/sync/push", caregiver1Token, deleteGlucoseVital).statusCode())
+        .isEqualTo(400);
+    Integer activeGlucoseVital =
+        jdbc.queryForObject(
+            "SELECT count(*) FROM vital_signs WHERE id = :id AND deleted_at IS NULL",
+            Map.of("id", glucoseVitalId),
+            Integer.class);
+    assertThat(activeGlucoseVital).isEqualTo(1);
   }
 
   private String customVitalPushBody(

@@ -27,6 +27,10 @@ class CustomVitalFieldsTest {
     assertThat(CustomVitalFields.isPredefinedName("Freqüència cardíaca")).isTrue();
     assertThat(CustomVitalFields.isPredefinedName("Blood pressure")).isTrue();
     assertThat(CustomVitalFields.isPredefinedName("Saturación O₂")).isTrue();
+    assertThat(CustomVitalFields.isPredefinedName("Peso")).isTrue();
+    assertThat(CustomVitalFields.isPredefinedName("Pes")).isTrue();
+    assertThat(CustomVitalFields.isPredefinedName("Weight")).isTrue();
+    assertThat(CustomVitalFields.isPredefinedName("  PESO ")).isTrue();
     assertThat(CustomVitalFields.isPredefinedName("Dolor EVA")).isFalse();
   }
 
@@ -53,6 +57,14 @@ class CustomVitalFieldsTest {
     predefinedName.put("unit", "mg/dL");
     assertThatThrownBy(() -> CustomVitalFields.validateCustomVitalType(predefinedName))
         .isInstanceOf(ResponseStatusException.class);
+
+    for (String weightName : new String[] {"Peso", "Pes", "Weight"}) {
+      Map<String, Object> weightAlias = new HashMap<>();
+      weightAlias.put("name", weightName);
+      weightAlias.put("unit", "kg");
+      assertThatThrownBy(() -> CustomVitalFields.validateCustomVitalType(weightAlias))
+          .isInstanceOf(ResponseStatusException.class);
+    }
 
     Map<String, Object> tooLongName = new HashMap<>();
     tooLongName.put("name", "a".repeat(CustomVitalFields.NAME_MAX + 1));

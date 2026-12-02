@@ -536,6 +536,9 @@ public class SyncPushGuard {
         throw badRequest("Las constantes personalizadas no se pueden modificar.");
       }
     }
+    if (table.equals("vital_signs") && deleting) {
+      throw badRequest("Las constantes vitales registradas son inmutables y no pueden eliminarse.");
+    }
     relation(record, "medication_id", "medications", elderlyId, pending);
     relation(record, "prescription_id", "prescriptions", elderlyId, pending);
     relation(record, "routine_id", "routines", elderlyId, pending);

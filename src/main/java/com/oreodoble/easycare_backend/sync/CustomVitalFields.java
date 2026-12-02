@@ -52,7 +52,10 @@ final class CustomVitalFields {
           "glucosa",
           "glucose",
           "temperatura",
-          "temperature");
+          "temperature",
+          "peso",
+          "pes",
+          "weight");
 
   private CustomVitalFields() {}
 
