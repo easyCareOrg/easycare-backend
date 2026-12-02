@@ -54,4 +54,11 @@ public class VitalSign extends BaseEntity {
 
   @Column(name = "measured_at", nullable = false)
   private LocalDateTime measuredAt;
+
+  @ManyToOne(fetch = FetchType.LAZY)
+  @JoinColumn(name = "custom_vital_type_id")
+  private CustomVitalType customVitalType;
+
+  @Column(name = "custom_name", length = 60)
+  private String customName;
 }

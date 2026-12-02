@@ -37,6 +37,14 @@ public class SyncBackfill implements ApplicationRunner {
     jdbc.update(
         "INSERT INTO sync_data_migrations (migration_key) VALUES ('role-elderly-v1') ON CONFLICT DO NOTHING");
 
+    jdbc.execute("ALTER TABLE vital_signs DROP CONSTRAINT IF EXISTS vital_signs_type_check");
+    jdbc.execute(
+        "ALTER TABLE vital_signs ADD CONSTRAINT vital_signs_type_check CHECK (type IN ('BLOOD_PRESSURE','HEART_RATE','TEMPERATURE','GLUCOSE','OXYGEN_SATURATION','WEIGHT','CUSTOM'))");
+    jdbc.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_custom_vital_types_elderly_normalized_name ON custom_vital_types (elderly_id, normalized_name) WHERE deleted_at IS NULL");
+    jdbc.update(
+        "INSERT INTO sync_data_migrations (migration_key) VALUES ('custom-vitals-v1') ON CONFLICT DO NOTHING");
+
     backfillCareMemberships();
 
     int firstRun =
