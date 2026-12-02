@@ -387,7 +387,8 @@ class CustomVitalSyncIntegrationTest {
           }
         }
         """
-            .formatted(pullTimestamp(caregiver1Token), glucoseVitalId, elderlyA, caregiver1.getId());
+            .formatted(
+                pullTimestamp(caregiver1Token), glucoseVitalId, elderlyA, caregiver1.getId());
     assertThat(post("/api/sync/push", caregiver1Token, createGlucoseVital).statusCode())
         .isEqualTo(200);
 
