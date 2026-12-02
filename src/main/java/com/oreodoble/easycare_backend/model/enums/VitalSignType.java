@@ -6,5 +6,6 @@ public enum VitalSignType {
   TEMPERATURE,
   GLUCOSE,
   OXYGEN_SATURATION,
-  WEIGHT
+  WEIGHT,
+  CUSTOM
 }

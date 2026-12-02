@@ -123,6 +123,9 @@ public class HandoverExtractionDeduper {
       node.put("occurredAt", incident.getOccurredAt().toString());
     }
     for (VitalSign vital : context.vitalSigns()) {
+      if (vital.getType() == com.oreodoble.easycare_backend.model.enums.VitalSignType.CUSTOM) {
+        continue;
+      }
       ObjectNode node = existing.addObject();
       node.put("id", vital.getId().toString());
       node.put("kind", "VITAL_SIGN");

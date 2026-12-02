@@ -3,6 +3,7 @@ package com.oreodoble.easycare_backend.sync;
 import com.oreodoble.easycare_backend.model.CareMembership;
 import com.oreodoble.easycare_backend.model.CareShift;
 import com.oreodoble.easycare_backend.model.CaregiverAssignment;
+import com.oreodoble.easycare_backend.model.CustomVitalType;
 import com.oreodoble.easycare_backend.model.DailyTask;
 import com.oreodoble.easycare_backend.model.Elderly;
 import com.oreodoble.easycare_backend.model.FamilyMessage;
@@ -92,6 +93,7 @@ public class SyncService {
           "daily_tasks",
           "medication_logs",
           "incidents",
+          "custom_vital_types",
           "vital_signs",
           "logbook_attachments",
           "handover_audios",
@@ -577,10 +579,18 @@ public class SyncService {
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
               """;
+          case "custom_vital_types" ->
+              """
+              SELECT id, elderly_id, caregiver_id, name, unit, created_at, updated_at, deleted_at
+              FROM custom_vital_types
+              WHERE elderly_id IN (:elderlyIds)
+                AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
+              """;
           case "vital_signs" ->
               """
               SELECT id, elderly_id, caregiver_id, type, value_primary, value_secondary, unit,
-                     measured_at, created_at, updated_at, deleted_at
+                     measured_at, custom_vital_type_id, custom_name, created_at, updated_at,
+                     deleted_at
               FROM vital_signs
               WHERE elderly_id IN (:elderlyIds)
                 AND (CAST(:since AS timestamp) IS NULL OR updated_at > CAST(:since AS timestamp))
@@ -876,6 +886,16 @@ public class SyncService {
               "created_at",
               "updated_at",
               "deleted_at");
+      case "custom_vital_types" ->
+          List.of(
+              "id",
+              "elderly_id",
+              "caregiver_id",
+              "name",
+              "unit",
+              "created_at",
+              "updated_at",
+              "deleted_at");
       case "vital_signs" ->
           List.of(
               "id",
@@ -886,6 +906,8 @@ public class SyncService {
               "value_secondary",
               "unit",
               "measured_at",
+              "custom_vital_type_id",
+              "custom_name",
               "created_at",
               "updated_at",
               "deleted_at");
@@ -1153,6 +1175,12 @@ public class SyncService {
         record.put("occurred_at", SyncTimestamps.toEpochMillisOrNull(row.get("occurred_at")));
         record.put("requires_medical_attention", row.get("requires_medical_attention"));
       }
+      case "custom_vital_types" -> {
+        record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
+        record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
+        record.put("name", row.get("name"));
+        record.put("unit", row.get("unit") != null ? row.get("unit") : "");
+      }
       case "vital_signs" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
         record.put("caregiver_id", SyncTimestamps.uuidToString(row.get("caregiver_id")));
@@ -1161,6 +1189,9 @@ public class SyncService {
         record.put("value_secondary", row.get("value_secondary"));
         record.put("unit", row.get("unit"));
         record.put("measured_at", SyncTimestamps.toEpochMillisOrNull(row.get("measured_at")));
+        record.put(
+            "custom_vital_type_id", SyncTimestamps.uuidToString(row.get("custom_vital_type_id")));
+        record.put("custom_name", row.get("custom_name"));
       }
       case "logbook_attachments" -> {
         record.put("elderly_id", SyncTimestamps.uuidToString(row.get("elderly_id")));
@@ -1403,6 +1434,7 @@ public class SyncService {
       case "daily_tasks" -> upsertDailyTask(id, record);
       case "medication_logs" -> upsertMedicationLog(id, record);
       case "incidents" -> upsertIncident(id, record);
+      case "custom_vital_types" -> upsertCustomVitalType(id, record);
       case "vital_signs" -> upsertVitalSign(id, record);
       case "logbook_attachments" -> upsertLogbookAttachment(id, record);
       case "handover_audios" -> upsertHandoverAudio(id, record);
@@ -1886,35 +1918,75 @@ public class SyncService {
     careAlertService.onIncidentUpserted(id);
   }
 
-  private void upsertVitalSign(UUID id, Map<String, Object> record) {
-    VitalSign existing = entityManager.find(VitalSign.class, id);
-
-    VitalSign vitalSign = existing != null ? existing : new VitalSign();
-    if (existing == null) {
-      vitalSign.setId(id);
+  private void upsertCustomVitalType(UUID id, Map<String, Object> record) {
+    CustomVitalFields.validateCustomVitalType(record);
+    if (entityManager.find(CustomVitalType.class, id) != null) {
+      return;
     }
 
+    String cleanName = CustomVitalFields.cleanText(record.get("name"));
+    CustomVitalType customVitalType = new CustomVitalType();
+    customVitalType.setId(id);
+    customVitalType.setElderly(
+        entityManager.getReference(
+            Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
+    customVitalType.setCaregiver(
+        entityManager.getReference(
+            User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
+    customVitalType.setName(cleanName);
+    customVitalType.setNormalizedName(CustomVitalFields.normalizeName(cleanName));
+    customVitalType.setUnit(CustomVitalFields.cleanText(record.get("unit")));
+    customVitalType.setDeletedAt(null);
+    entityManager.persist(customVitalType);
+    entityManager.flush();
+  }
+
+  private void upsertVitalSign(UUID id, Map<String, Object> record) {
+    if (entityManager.find(VitalSign.class, id) != null) {
+      // Recorded vital signs are immutable.
+      return;
+    }
+
+    VitalSign vitalSign = new VitalSign();
+    vitalSign.setId(id);
     vitalSign.setElderly(
         entityManager.getReference(
             Elderly.class, SyncTimestamps.parseUuid(record.get("elderly_id"))));
     vitalSign.setCaregiver(
         entityManager.getReference(
             User.class, SyncTimestamps.parseUuid(record.get("caregiver_id"))));
-    vitalSign.setType(VitalSignType.valueOf(record.get("type").toString()));
+    VitalSignType type = CustomVitalFields.parseVitalSignType(record.get("type"));
+    vitalSign.setType(type);
     if (record.get("value_primary") != null) {
       vitalSign.setValuePrimary(((Number) record.get("value_primary")).floatValue());
     }
-    if (record.get("value_secondary") != null) {
+    if (record.get("value_secondary") != null && type != VitalSignType.CUSTOM) {
       vitalSign.setValueSecondary(((Number) record.get("value_secondary")).floatValue());
     } else {
       vitalSign.setValueSecondary(null);
     }
-    vitalSign.setUnit(asString(record.get("unit")));
+    vitalSign.setUnit(CustomVitalFields.cleanText(record.get("unit")));
     vitalSign.setMeasuredAt(SyncTimestamps.parseDateTimeMillis(record.get("measured_at")));
-    vitalSign.setDeletedAt(null);
-    if (existing == null) {
-      entityManager.persist(vitalSign);
+
+    if (type == VitalSignType.CUSTOM) {
+      UUID customTypeId = SyncTimestamps.parseUuid(record.get("custom_vital_type_id"));
+      CustomVitalType customType = entityManager.find(CustomVitalType.class, customTypeId);
+      vitalSign.setCustomVitalType(
+          customType != null
+              ? customType
+              : entityManager.getReference(CustomVitalType.class, customTypeId));
+      String snapshotName = CustomVitalFields.cleanText(record.get("custom_name"));
+      if (snapshotName.isEmpty() && customType != null) {
+        snapshotName = customType.getName();
+      }
+      vitalSign.setCustomName(snapshotName.isEmpty() ? null : snapshotName);
+    } else {
+      vitalSign.setCustomVitalType(null);
+      vitalSign.setCustomName(null);
     }
+
+    vitalSign.setDeletedAt(null);
+    entityManager.persist(vitalSign);
   }
 
   private void upsertHandoverAudio(UUID id, Map<String, Object> record) {

@@ -5,6 +5,7 @@ import com.oreodoble.easycare_backend.model.enums.AttachmentEntryType;
 import com.oreodoble.easycare_backend.model.enums.MedicationLogStatus;
 import com.oreodoble.easycare_backend.model.enums.MembershipStatus;
 import com.oreodoble.easycare_backend.model.enums.Role;
+import com.oreodoble.easycare_backend.model.enums.VitalSignType;
 import com.oreodoble.easycare_backend.security.UserPrincipal;
 import com.oreodoble.easycare_backend.service.LogbookAttachmentService;
 import com.oreodoble.easycare_backend.sync.dto.PushRequest;
@@ -42,6 +43,7 @@ public class SyncPushGuard {
           "daily_tasks",
           "medication_logs",
           "incidents",
+          "custom_vital_types",
           "vital_signs",
           "logbook_attachments",
           "handover_audios",
@@ -101,6 +103,7 @@ public class SyncPushGuard {
       pending.put(table, index);
     }
     rejectDuplicateMedicationLogSlotsInBatch(pending);
+    rejectDuplicateCustomVitalTypesInBatch(pending);
 
     Set<String> deletedMembershipIds = new HashSet<>();
     TableChanges membershipChanges = request.getChanges().get("care_memberships");
@@ -137,6 +140,17 @@ public class SyncPushGuard {
               request.getLastPulledAt(),
               conflicts,
               noopMedicationLogIds);
+          continue;
+        }
+        if ("custom_vital_types".equals(table)) {
+          handleCustomVitalTypeConflicts(
+              entry.getKey(), entry.getValue(), existing, request.getLastPulledAt(), conflicts);
+          continue;
+        }
+        if ("vital_signs".equals(table)
+            && existing != null
+            && existing.get("deleted_at") == null
+            && CustomVitalFields.isIdenticalVitalSignReplay(entry.getValue(), existing)) {
           continue;
         }
         conflict(table, entry.getKey(), existing, request.getLastPulledAt(), false, conflicts);
@@ -503,10 +517,32 @@ public class SyncPushGuard {
         validateLogbookAttachmentPayload(elderlyId, record, existing, pending);
       }
     }
+    if (table.equals("custom_vital_types")) {
+      if (!isCaregiver) {
+        throw new ResponseStatusException(
+            HttpStatus.FORBIDDEN,
+            "Solo los cuidadores activos pueden crear constantes personalizadas.");
+      }
+      if (deleting) {
+        throw badRequest("Las constantes personalizadas no se pueden eliminar.");
+      }
+      uuid(record.get("caregiver_id"));
+      CustomVitalFields.validateCustomVitalType(record);
+      if (existing != null
+          && existing.get("deleted_at") == null
+          && !CustomVitalFields.isIdenticalCustomVitalTypeReplay(record, existing)) {
+        throw badRequest("Las constantes personalizadas no se pueden modificar.");
+      }
+    }
     relation(record, "medication_id", "medications", elderlyId, pending);
     relation(record, "prescription_id", "prescriptions", elderlyId, pending);
     relation(record, "routine_id", "routines", elderlyId, pending);
     relation(record, "prescription_scan_id", "prescription_scans", elderlyId, pending);
+    relation(record, "custom_vital_type_id", "custom_vital_types", elderlyId, pending);
+    if (table.equals("vital_signs") && !deleting) {
+      uuid(record.get("caregiver_id"));
+      validateVitalSignPayload(record, existing, pending);
+    }
   }
 
   /**
@@ -846,6 +882,120 @@ public class SyncPushGuard {
     long fileSize = sizeNumber.longValue();
     if (fileSize <= 0 || fileSize > LogbookAttachmentService.MAX_FILE_SIZE_BYTES) {
       throw badRequest("El tamaño del archivo adjunto debe estar entre 1 byte y 5 MB.");
+    }
+  }
+
+  private void rejectDuplicateCustomVitalTypesInBatch(
+      Map<String, Map<String, Map<String, Object>>> pending) {
+    Map<String, Map<String, Object>> customVitals = pending.get("custom_vital_types");
+    if (customVitals == null || customVitals.isEmpty()) {
+      return;
+    }
+    Set<String> seen = new HashSet<>();
+    for (var entry : customVitals.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
+      Map<String, Object> record = entry.getValue();
+      UUID elderlyId = uuid(record.get("elderly_id"));
+      String normalizedName = CustomVitalFields.normalizeName(record.get("name"));
+      if (normalizedName.isEmpty()) {
+        continue;
+      }
+      String key = elderlyId + "|" + normalizedName;
+      if (!seen.add(key)) {
+        throw badRequest(
+            "El lote contiene dos constantes personalizadas con el mismo nombre para el adulto mayor.");
+      }
+    }
+  }
+
+  private void handleCustomVitalTypeConflicts(
+      String localId,
+      Map<String, Object> record,
+      Map<String, Object> existingById,
+      long since,
+      List<SyncConflictException.Conflict> conflicts) {
+    if (existingById != null) {
+      if (existingById.get("deleted_at") != null) {
+        conflicts.add(new SyncConflictException.Conflict("custom_vital_types", localId, true));
+        return;
+      }
+      if (CustomVitalFields.isIdenticalCustomVitalTypeReplay(record, existingById)) {
+        return;
+      }
+      conflict("custom_vital_types", localId, existingById, since, false, conflicts);
+      return;
+    }
+
+    UUID elderlyId = uuid(record.get("elderly_id"));
+    String normalizedName = CustomVitalFields.normalizeName(record.get("name"));
+    var existingByName =
+        jdbc.queryForList(
+            """
+            SELECT * FROM custom_vital_types
+            WHERE elderly_id = :elderlyId AND normalized_name = :normalizedName AND deleted_at IS NULL
+            FOR UPDATE
+            """,
+            Map.of("elderlyId", elderlyId, "normalizedName", normalizedName));
+    if (!existingByName.isEmpty()) {
+      conflicts.add(
+          new SyncConflictException.Conflict(
+              "custom_vital_types",
+              localId,
+              false,
+              CustomVitalFields.toPullRecord(existingByName.getFirst()),
+              CustomVitalFields.REASON_ALREADY_EXISTS));
+    }
+  }
+
+  private void validateVitalSignPayload(
+      Map<String, Object> record,
+      Map<String, Object> existing,
+      Map<String, Map<String, Map<String, Object>>> pending) {
+    VitalSignType type = CustomVitalFields.parseVitalSignType(record.get("type"));
+    Object rawPrimary = record.get("value_primary");
+    if (!(rawPrimary instanceof Number primaryNum) || !Double.isFinite(primaryNum.doubleValue())) {
+      throw badRequest("value_primary de la constante vital no es válido.");
+    }
+    if (SyncTimestamps.parseDateTimeMillis(record.get("measured_at")) == null) {
+      throw badRequest("measured_at de la constante vital no es válido.");
+    }
+
+    Object rawCustomTypeId = record.get("custom_vital_type_id");
+    String customName = CustomVitalFields.cleanNullableText(record.get("custom_name"));
+
+    if (type == VitalSignType.CUSTOM) {
+      if (rawCustomTypeId == null) {
+        throw badRequest("custom_vital_type_id es obligatorio para constantes personalizadas.");
+      }
+      if (record.get("value_secondary") != null) {
+        throw badRequest("Las constantes personalizadas no admiten value_secondary.");
+      }
+      String unit = CustomVitalFields.cleanText(record.get("unit"));
+      if (unit.length() > CustomVitalFields.UNIT_MAX) {
+        throw badRequest(
+            "La unidad de medida no puede superar " + CustomVitalFields.UNIT_MAX + " caracteres.");
+      }
+      Map<String, Object> customType = referenced("custom_vital_types", rawCustomTypeId, pending);
+      if (customName != null) {
+        if (customName.length() > CustomVitalFields.NAME_MAX) {
+          throw badRequest(
+              "custom_name no puede superar " + CustomVitalFields.NAME_MAX + " caracteres.");
+        }
+        if (!CustomVitalFields.normalizeName(customName)
+            .equals(CustomVitalFields.normalizeName(customType.get("name")))) {
+          throw badRequest("custom_name no coincide con la constante personalizada.");
+        }
+      }
+    } else {
+      if (rawCustomTypeId != null || customName != null) {
+        throw badRequest("Solo las constantes de tipo CUSTOM admiten custom_vital_type_id.");
+      }
+    }
+
+    if (existing != null
+        && existing.get("deleted_at") == null
+        && !CustomVitalFields.isIdenticalVitalSignReplay(record, existing)) {
+      throw badRequest(
+          "Las constantes vitales registradas son inmutables y no pueden modificarse.");
     }
   }
 

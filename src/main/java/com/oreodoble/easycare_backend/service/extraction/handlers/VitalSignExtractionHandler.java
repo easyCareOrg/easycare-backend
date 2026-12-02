@@ -31,7 +31,9 @@ public class VitalSignExtractionHandler implements HandoverExtractionTypeHandler
     if (vitalType == null) {
       vitalType = parseEnum(VitalSignType.class, text(item, "type"), null);
     }
-    if (vitalType == null || !item.hasNonNull("valuePrimary")) {
+    if (vitalType == null
+        || vitalType == VitalSignType.CUSTOM
+        || !item.hasNonNull("valuePrimary")) {
       return null;
     }
     float primary = (float) item.get("valuePrimary").asDouble();
@@ -108,6 +110,7 @@ public class VitalSignExtractionHandler implements HandoverExtractionTypeHandler
       case GLUCOSE -> "mg/dL";
       case OXYGEN_SATURATION -> "%";
       case WEIGHT -> "kg";
+      case CUSTOM -> "";
     };
   }
 
