@@ -5,6 +5,7 @@ import com.oreodoble.easycare_backend.model.enums.AttachmentEntryType;
 import com.oreodoble.easycare_backend.model.enums.MedicationLogStatus;
 import com.oreodoble.easycare_backend.model.enums.MembershipStatus;
 import com.oreodoble.easycare_backend.model.enums.Role;
+import com.oreodoble.easycare_backend.model.enums.TimeEntryStatus;
 import com.oreodoble.easycare_backend.model.enums.VitalSignType;
 import com.oreodoble.easycare_backend.security.UserPrincipal;
 import com.oreodoble.easycare_backend.service.LogbookAttachmentService;
@@ -36,6 +37,7 @@ public class SyncPushGuard {
       Set.of(
           "care_memberships",
           "care_shifts",
+          "time_entries",
           "visits",
           "pantry_items",
           "medications",
@@ -116,7 +118,7 @@ public class SyncPushGuard {
 
     boolean elderlyAccount = principal.getRole() == Role.ELDERLY;
     List<SyncConflictException.Conflict> conflicts = new ArrayList<>();
-    Set<String> noopMedicationLogIds = new HashSet<>();
+    Set<String> noopIds = new HashSet<>();
     for (String table : pending.keySet().stream().sorted().toList()) {
       for (var entry :
           pending.get(table).entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
@@ -140,7 +142,7 @@ public class SyncPushGuard {
               pending,
               request.getLastPulledAt(),
               conflicts,
-              noopMedicationLogIds);
+              noopIds);
           continue;
         }
         if ("custom_vital_types".equals(table)) {
@@ -154,10 +156,20 @@ public class SyncPushGuard {
             && CustomVitalFields.isIdenticalVitalSignReplay(entry.getValue(), existing)) {
           continue;
         }
+        if ("time_entries".equals(table)
+            && existing != null
+            && existing.get("deleted_at") == null
+            && TimeEntryFields.isIdenticalReplay(entry.getValue(), existing)) {
+          noopIds.add(entry.getKey());
+          continue;
+        }
         conflict(table, entry.getKey(), existing, request.getLastPulledAt(), false, conflicts);
       }
       List<String> deleted = request.getChanges().get(table).getDeleted();
       if (deleted == null) continue;
+      if ("time_entries".equals(table) && !deleted.isEmpty()) {
+        throw badRequest("Los fichajes no se pueden eliminar.");
+      }
       for (String id : deleted.stream().sorted().toList()) {
         uuid(id);
         if (pending.get(table).containsKey(id))
@@ -176,12 +188,14 @@ public class SyncPushGuard {
         conflict(table, id, existing, request.getLastPulledAt(), true, conflicts);
       }
     }
+    validateUniqueOpenTimeEntries(principal.getId(), pending, conflicts);
     if (!conflicts.isEmpty()) throw new SyncConflictException(conflicts);
     validateCareMembershipCoordinatorInvariants(request, pending);
     validateCareShiftPayloads(pending);
+    validateTimeEntryPayloads(pending, dbNow);
     validateVisitPayloads(pending);
     validatePantryPayloads(pending);
-    return Set.copyOf(noopMedicationLogIds);
+    return Set.copyOf(noopIds);
   }
 
   private void rejectDuplicateMedicationLogSlotsInBatch(
@@ -417,6 +431,24 @@ public class SyncPushGuard {
             deletedMembershipIds)) {
           throw badRequest("El cuidador destino debe estar activo en el mismo mayor.");
         }
+      }
+    }
+    if (table.equals("time_entries")) {
+      if (deleting) {
+        throw badRequest("Los fichajes no se pueden eliminar.");
+      }
+      if (!isCaregiver) {
+        throw new ResponseStatusException(
+            HttpStatus.FORBIDDEN, "Solo los cuidadores activos pueden registrar fichajes.");
+      }
+      UUID actor = uuid(record.get("caregiver_id"));
+      if (!actor.equals(principal.getId())) {
+        throw notFound();
+      }
+      if (existing != null
+          && !Objects.equals(
+              actor.toString(), Objects.toString(existing.get("caregiver_id"), null))) {
+        throw notFound();
       }
     }
     if (table.equals("family_messages")) {
@@ -1011,6 +1043,73 @@ public class SyncPushGuard {
     }
     for (var entry : upserts.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
       CareShiftFields.validate(entry.getValue());
+    }
+  }
+
+  private void validateTimeEntryPayloads(
+      Map<String, Map<String, Map<String, Object>>> pending, long dbNowMs) {
+    Map<String, Map<String, Object>> upserts = pending.get("time_entries");
+    if (upserts == null) {
+      return;
+    }
+    for (var entry : upserts.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
+      Map<String, Object> existing = row("time_entries", entry.getKey(), false);
+      TimeEntryFields.validateRecord(entry.getValue(), existing, dbNowMs);
+    }
+  }
+
+  private void validateUniqueOpenTimeEntries(
+      UUID caregiverId,
+      Map<String, Map<String, Map<String, Object>>> pending,
+      List<SyncConflictException.Conflict> conflicts) {
+    Map<String, Map<String, Object>> upserts = pending.get("time_entries");
+    if (upserts == null || upserts.isEmpty()) {
+      return;
+    }
+
+    List<String> openIdsInBatch = new ArrayList<>();
+    Set<String> closedIdsInBatch = new HashSet<>();
+    for (var entry : upserts.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
+      TimeEntryStatus status = TimeEntryFields.parseStatus(entry.getValue().get("status"));
+      if (status == TimeEntryStatus.OPEN) {
+        openIdsInBatch.add(entry.getKey());
+      } else {
+        closedIdsInBatch.add(entry.getKey());
+      }
+    }
+
+    if (openIdsInBatch.size() > 1) {
+      throw badRequest("No puede haber dos fichajes en curso a la vez.");
+    }
+    if (openIdsInBatch.isEmpty()) {
+      return;
+    }
+
+    String newOpenId = openIdsInBatch.getFirst();
+    var existingOpens =
+        jdbc.queryForList(
+            """
+            SELECT * FROM time_entries
+            WHERE caregiver_id = :caregiverId
+              AND status = 'OPEN'
+              AND clock_out_at IS NULL
+              AND deleted_at IS NULL
+              AND id <> :newOpenId
+            FOR UPDATE
+            """,
+            Map.of("caregiverId", caregiverId, "newOpenId", UUID.fromString(newOpenId)));
+    for (var existingOpen : existingOpens) {
+      String existingId = SyncTimestamps.uuidToString(existingOpen.get("id"));
+      if (!closedIdsInBatch.contains(existingId)) {
+        conflicts.add(
+            new SyncConflictException.Conflict(
+                "time_entries",
+                newOpenId,
+                true,
+                TimeEntryFields.toPullRecord(existingOpen),
+                TimeEntryFields.REASON_ALREADY_OPEN));
+        break;
+      }
     }
   }
 
