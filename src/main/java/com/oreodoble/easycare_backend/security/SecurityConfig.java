@@ -1,8 +1,10 @@
 package com.oreodoble.easycare_backend.security;
 
 import jakarta.servlet.DispatcherType;
+import java.util.Arrays;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -33,6 +35,15 @@ public class SecurityConfig {
   private final CustomUserDetailsService userDetailsService;
   private final JwtAuthenticationEntryPoint jwtAuthenticationEntryPoint;
 
+  @Value("${app.cors.allowed-origins:}")
+  private String corsAllowedOrigins;
+
+  @Value("${springdoc.api-docs.enabled:false}")
+  private boolean apiDocsEnabled;
+
+  @Value("${springdoc.swagger-ui.enabled:false}")
+  private boolean swaggerUiEnabled;
+
   @Bean
   public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
     return http.csrf(AbstractHttpConfigurer::disable)
@@ -42,23 +53,24 @@ public class SecurityConfig {
         .exceptionHandling(
             exceptions -> exceptions.authenticationEntryPoint(jwtAuthenticationEntryPoint))
         .authorizeHttpRequests(
-            auth ->
-                auth.dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC)
-                    .permitAll()
-                    .requestMatchers("/api/auth/**")
-                    .permitAll()
-                    .requestMatchers(
-                        "/swagger-ui/**",
-                        "/swagger-ui.html",
-                        "/v3/api-docs/**",
-                        "/v3/api-docs.yaml")
-                    .permitAll()
-                    .requestMatchers("/actuator/health", "/actuator/info")
-                    .permitAll()
-                    .requestMatchers(HttpMethod.OPTIONS, "/**")
-                    .permitAll()
-                    .anyRequest()
-                    .authenticated())
+            auth -> {
+              auth.dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.ASYNC)
+                  .permitAll()
+                  .requestMatchers("/api/auth/**")
+                  .permitAll();
+              if (swaggerUiEnabled) {
+                auth.requestMatchers("/swagger-ui/**", "/swagger-ui.html").permitAll();
+              }
+              if (apiDocsEnabled) {
+                auth.requestMatchers("/v3/api-docs/**", "/v3/api-docs.yaml").permitAll();
+              }
+              auth.requestMatchers("/actuator/health", "/actuator/info")
+                  .permitAll()
+                  .requestMatchers(HttpMethod.OPTIONS, "/**")
+                  .permitAll()
+                  .anyRequest()
+                  .authenticated();
+            })
         .authenticationProvider(authenticationProvider())
         .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
         .build();
@@ -85,10 +97,15 @@ public class SecurityConfig {
   @Bean
   public CorsConfigurationSource corsConfigurationSource() {
     CorsConfiguration configuration = new CorsConfiguration();
-    configuration.setAllowedOriginPatterns(List.of("*"));
+    List<String> origins =
+        Arrays.stream(corsAllowedOrigins.split(","))
+            .map(String::trim)
+            .filter(origin -> !origin.isEmpty())
+            .toList();
+    configuration.setAllowedOrigins(origins);
     configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
     configuration.setAllowedHeaders(List.of("*"));
-    configuration.setAllowCredentials(true);
+    configuration.setAllowCredentials(false);
 
     UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
     source.registerCorsConfiguration("/**", configuration);

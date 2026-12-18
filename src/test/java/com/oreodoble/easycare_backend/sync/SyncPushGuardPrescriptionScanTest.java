@@ -55,7 +55,7 @@ class SyncPushGuardPrescriptionScanTest {
         User.builder()
             .firstName("Test")
             .lastName("User")
-            .email("test@easycare.com")
+            .email("test@example.com")
             .passwordHash("hash")
             .role(role)
             .build();

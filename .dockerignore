@@ -3,3 +3,5 @@ target/
 .vscode/
 .idea/
 *.log
+.env
+.env.*

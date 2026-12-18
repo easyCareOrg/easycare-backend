@@ -13,7 +13,11 @@ RUN ./mvnw clean package -DskipTests -Dspotless.check.skip=true
 FROM eclipse-temurin:21-jre-jammy
 WORKDIR /app
 
-COPY --from=build /app/target/easycare-backend-0.0.1-SNAPSHOT.jar app.jar
+RUN groupadd --system appgroup && useradd --system --gid appgroup --no-create-home appuser
+
+COPY --from=build --chown=appuser:appgroup /app/target/easycare-backend-0.0.1-SNAPSHOT.jar app.jar
+
+USER appuser
 
 ENV JAVA_OPTS="-Xmx384m -XX:+UseContainerSupport"
 EXPOSE 8090

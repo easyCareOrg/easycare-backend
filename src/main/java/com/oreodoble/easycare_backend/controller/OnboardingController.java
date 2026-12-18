@@ -45,7 +45,7 @@ public class OnboardingController {
   }
 
   @DeleteMapping("/account")
-  @Operation(summary = "Eliminar la cuenta actual y sus datos asociados (pruebas de onboarding)")
+  @Operation(summary = "Eliminar la cuenta actual y sus datos asociados")
   public ApiResponse<Void> deleteAccount(@AuthenticationPrincipal UserPrincipal principal) {
     onboardingService.deleteAccount(principal.getId());
     return ApiResponse.ok("Cuenta eliminada correctamente", null);
