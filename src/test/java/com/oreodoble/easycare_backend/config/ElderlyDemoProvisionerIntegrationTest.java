@@ -3,6 +3,7 @@ package com.oreodoble.easycare_backend.config;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.oreodoble.easycare_backend.model.CareMembership;
+import com.oreodoble.easycare_backend.model.User;
 import com.oreodoble.easycare_backend.model.enums.Role;
 import jakarta.persistence.EntityManager;
 import java.util.List;
@@ -34,6 +35,20 @@ class ElderlyDemoProvisionerIntegrationTest {
   void provisionsExclusiveElderlyDemoEvenWhenUsersAlreadyExistAndIsIdempotent() {
     Long preexistingUsers =
         jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE deleted_at IS NULL", Long.class);
+    if (preexistingUsers == null || preexistingUsers == 0) {
+      entityManager.persist(
+          User.builder()
+              .firstName("Preexisting")
+              .lastName("User")
+              .email("preexisting-" + UUID.randomUUID() + "@example.com")
+              .passwordHash(passwordEncoder.encode("test-password"))
+              .role(Role.FAMILY_COORDINATOR)
+              .onboardingComplete(true)
+              .build());
+      entityManager.flush();
+      preexistingUsers =
+          jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE deleted_at IS NULL", Long.class);
+    }
     assertThat(preexistingUsers).isNotNull().isGreaterThan(0);
     assertThat(countReservedUsersIncludingDeleted()).isZero();
 

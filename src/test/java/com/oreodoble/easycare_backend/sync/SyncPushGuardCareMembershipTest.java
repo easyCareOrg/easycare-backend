@@ -58,7 +58,7 @@ class SyncPushGuardCareMembershipTest {
         User.builder()
             .firstName("Test")
             .lastName("User")
-            .email("test@easycare.com")
+            .email("test@example.com")
             .passwordHash("hash")
             .role(legacyRole)
             .build();
