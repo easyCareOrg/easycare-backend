@@ -6,9 +6,21 @@ target/
 
 ### Environment files ###
 .env
-.env.local
-.env.*.local
+.env.*
 !.env.example
+
+### Secrets, certificates & logs ###
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+*.log
+
+### AI assistants & local notes ###
+.claude/
+CLAUDE*.md
+AGENTS.md
 
 ### STS ###
 .apt_generated
