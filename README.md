@@ -2,7 +2,9 @@
 
 API REST y motor de sincronización offline-first de **easyCare**, la plataforma de coordinación de cuidados a domicilio para personas mayores, familiares coordinadores y cuidadores.
 
-> Cliente móvil asociado: [easyCareOrg/easycare-mobile](https://github.com/easyCareOrg/easycare-mobile)
+- **Web oficial:** [easycare-web.vercel.app](https://easycare-web.vercel.app/) · **Design System:** [`/design-system`](https://easycare-web.vercel.app/design-system)
+- **Vídeo demo en YouTube:** [youtu.be/BFPipB4TUiY](https://youtu.be/BFPipB4TUiY)
+- **Cliente móvil asociado:** [easyCareOrg/easycare-mobile](https://github.com/easyCareOrg/easycare-mobile)
 
 ## Funcionalidades principales
 
